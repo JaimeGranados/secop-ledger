@@ -154,6 +154,14 @@ models:
         description: false = the pipeline did not publish this day (PC off, run killed, network).
       - name: missed_days_before
         description: Days not collected just before this collected day.
+      - name: raw_rows_in_files
+        description: >
+          Raw rows counted from the Parquet files; null after retention deleted that day's raw
+          (raw_rows then comes from the collector manifest).
+      - name: snapshot_rows_in_files
+        description: >
+          Snapshot rows counted from the Parquet files; null after retention deleted that day's
+          snapshot (snapshot_rows and the flag counts then come from the silver manifest).
       - name: pct_changes_not_dated_by_source
         description: >
           % of changed contracts whose ultima_actualizacion did not move: changes an incremental

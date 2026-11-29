@@ -102,9 +102,12 @@ def silver_dir(data_dir: Path, table: str, day: date) -> Path:
 
 
 def raw_days(data_dir: Path) -> list[date]:
+    """Raw days that still have their data. After retention a folder keeps only its manifest."""
     folders = (data_dir / "raw" / "contracts").glob("ingest_date=*")
     return sorted(
-        date.fromisoformat(p.name.split("=")[1]) for p in folders if not p.name.endswith(".tmp")
+        date.fromisoformat(p.name.split("=")[1])
+        for p in folders
+        if not p.name.endswith(".tmp") and any(p.glob("*.parquet"))
     )
 
 
@@ -277,7 +280,13 @@ def build_day(data_dir: Path, day: date) -> dict[str, Any]:
             f"CREATE TEMP TABLE delta_ids AS SELECT id_contrato FROM read_parquet('{snap_file}')"
         )
     else:
-        prev_file = (silver_dir(data_dir, "contracts_snapshot", prev) / "*.parquet").as_posix()
+        prev_dir = silver_dir(data_dir, "contracts_snapshot", prev)
+        if not any(prev_dir.glob("*.parquet")):
+            raise FileNotFoundError(
+                f"the snapshot of {prev} was removed by retention: {day} can't be rebuilt "
+                "(only the newest days can)"
+            )
+        prev_file = (prev_dir / "*.parquet").as_posix()
         prev_columns = con.sql(f"DESCRIBE SELECT * FROM read_parquet('{prev_file}')").fetchall()
         if "full_hash" not in {c[0] for c in prev_columns}:
             raise OldLayoutError(

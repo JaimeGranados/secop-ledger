@@ -1,0 +1,363 @@
+"""Cloud storage: an S3-compatible bucket (Backblaze B2 today; AWS S3 works the same).
+
+Run:
+    uv run python -m secop_ledger.storage check                 # can we read/write the bucket?
+    uv run python -m secop_ledger.storage push                  # upload new or changed files
+    uv run python -m secop_ledger.storage pull                  # download what is missing locally
+    uv run python -m secop_ledger.storage retention --bucket    # show what would be deleted
+    uv run python -m secop_ledger.storage retention --bucket --local --apply   # delete it
+
+The bucket mirrors the data folder: `raw/contracts/ingest_date=.../part-00000.parquet` locally is
+the same key in the bucket. ONE policy (`to_delete`) decides what is kept: `push` never uploads what
+retention would delete, and `retention` deletes the same files locally and in the bucket.
+
+What the policy keeps:
+    raw Parquet ........................ the newest SECOP_CLOUD_RAW_DAYS days (default 3): enough to
+                                         rebuild silver after a bug found in the next days
+    silver snapshot Parquet (narrow) ... the newest SECOP_CLOUD_SNAPSHOT_DAYS days (default 7)
+    everything else, forever ........... every _manifest.json (the record of each run), the
+                                         attribute deltas, the change events, the quarantine
+Safety: a raw day is kept until silver built it, and a snapshot until its change events exist.
+Baseline + change events + attribute deltas rebuild the history, so nothing else is needed.
+
+Settings (in .env locally, in the repo secrets on GitHub). The standard AWS names, so boto3, DuckDB
+and the AWS CLI read them, and moving to AWS S3 = new endpoint + new keys:
+
+    AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY   the key (the secret never goes in code or logs)
+    AWS_ENDPOINT_URL                           e.g. https://s3.us-east-005.backblazeb2.com
+    AWS_DEFAULT_REGION                         e.g. us-east-005
+    SECOP_BUCKET                               the bucket name
+
+Exit codes: 0 OK · 1 missing settings · 3 any other error
+"""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import logging
+import os
+import re
+import sys
+import uuid
+from collections.abc import Iterable
+from dataclasses import dataclass
+from datetime import UTC, date, datetime
+from pathlib import Path
+from typing import Any
+
+from dotenv import load_dotenv
+
+from secop_ledger.config import Settings
+
+log = logging.getLogger("secop_ledger.storage")
+
+REQUIRED_SETTINGS = (
+    "AWS_ACCESS_KEY_ID",
+    "AWS_SECRET_ACCESS_KEY",
+    "AWS_ENDPOINT_URL",
+    "AWS_DEFAULT_REGION",
+    "SECOP_BUCKET",
+)
+DEFAULT_RAW_DAYS = 3
+DEFAULT_SNAPSHOT_DAYS = 7
+
+# The folders of the data lake that live in the bucket. Not: logs, the DuckDB spill folder,
+# the warehouse (gold is rebuilt by dbt every run).
+LAKE_PREFIXES = ("raw/contracts/", "silver/")
+
+_KEY = re.compile(r"^(?P<table>.+)/ingest_date=(?P<day>\d{4}-\d{2}-\d{2})/(?P<file>[^/]+)$")
+
+
+class MissingSettingsError(Exception):
+    pass
+
+
+# --- Settings ------------------------------------------------------------------------------------
+
+def missing_settings() -> list[str]:
+    return [name for name in REQUIRED_SETTINGS if not os.getenv(name)]
+
+
+def bucket_name() -> str:
+    load_dotenv()
+    missing = missing_settings()
+    if missing:
+        raise MissingSettingsError(f"missing settings: {', '.join(missing)} (see .env.example)")
+    return os.environ["SECOP_BUCKET"]
+
+
+def client() -> Any:
+    """A boto3 S3 client. boto3 reads the AWS_* variables itself (endpoint included)."""
+    import boto3  # imported here: the rest of the pipeline does not need it
+
+    bucket_name()  # fails early, with a clear message, if a setting is missing
+    return boto3.client("s3")
+
+
+@dataclass(frozen=True)
+class Windows:
+    raw_days: int = DEFAULT_RAW_DAYS
+    snapshot_days: int = DEFAULT_SNAPSHOT_DAYS
+
+    @classmethod
+    def from_env(cls) -> Windows:
+        load_dotenv()
+        w = cls(
+            raw_days=int(os.getenv("SECOP_CLOUD_RAW_DAYS", str(DEFAULT_RAW_DAYS))),
+            snapshot_days=int(os.getenv("SECOP_CLOUD_SNAPSHOT_DAYS", str(DEFAULT_SNAPSHOT_DAYS))),
+        )
+        if w.raw_days < 1 or w.snapshot_days < 1:
+            # The newest snapshot is what tomorrow's run compares with: never delete it.
+            raise ValueError("retention windows must be at least 1 day")
+        return w
+
+
+# --- The policy: one place decides what is kept --------------------------------------------------
+
+def _parse(key: str) -> tuple[str, date, str] | None:
+    m = _KEY.match(key)
+    if not m:
+        return None
+    return m["table"], date.fromisoformat(m["day"]), m["file"]
+
+
+def to_delete(keys: Iterable[str], windows: Windows) -> list[str]:
+    """The keys retention removes. Works on bucket keys and on local paths (same layout)."""
+    keys = list(keys)
+    parsed = {k: p for k in keys if (p := _parse(k))}
+
+    def days_with(table: str, file_pred) -> set[date]:
+        return {d for (t, d, f) in parsed.values() if t == table and file_pred(f)}
+
+    is_parquet = lambda f: f.endswith(".parquet")  # noqa: E731
+    is_manifest = lambda f: f == "_manifest.json"  # noqa: E731
+
+    raw_days = sorted(days_with("raw/contracts", is_parquet))
+    snap_days = sorted(days_with("silver/contracts_snapshot", is_parquet))
+    silver_built = days_with("silver/contracts_snapshot", is_manifest)
+    changes_built = days_with("silver/contract_changes", is_manifest)
+
+    keep_raw = set(raw_days[-windows.raw_days:]) | {d for d in raw_days if d not in silver_built}
+    keep_snap = set(snap_days[-windows.snapshot_days:]) | {
+        d for d in snap_days if d not in changes_built
+    }
+
+    out = []
+    for key, (table, day, file) in parsed.items():
+        if not is_parquet(file):
+            continue  # manifests are kept forever: they are the record of each run
+        if (table == "raw/contracts" and day not in keep_raw) or (
+            table == "silver/contracts_snapshot" and day not in keep_snap
+        ):
+            out.append(key)
+    return sorted(out)
+
+
+# --- Local files ---------------------------------------------------------------------------------
+
+def local_keys(data_dir: Path) -> dict[str, Path]:
+    """Every finished file of the lake, by its key. Never a `.tmp` folder (a run in progress)."""
+    out = {}
+    for prefix in LAKE_PREFIXES:
+        root = data_dir / prefix
+        if not root.exists():
+            continue
+        for path in root.rglob("*"):
+            if not path.is_file() or any(p.endswith(".tmp") for p in path.parts):
+                continue
+            out[path.relative_to(data_dir).as_posix()] = path
+    return dict(sorted(out.items()))
+
+
+def sha256(path: Path) -> str:
+    h = hashlib.sha256()
+    with path.open("rb") as f:
+        for chunk in iter(lambda: f.read(8 * 1024 * 1024), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+# --- Bucket --------------------------------------------------------------------------------------
+
+def bucket_keys(s3: Any, bucket: str) -> dict[str, int]:
+    """Every key in the lake prefixes, with its size."""
+    out = {}
+    paginator = s3.get_paginator("list_objects_v2")
+    for prefix in LAKE_PREFIXES:
+        for page in paginator.paginate(Bucket=bucket, Prefix=prefix):
+            for obj in page.get("Contents", []):
+                out[obj["Key"]] = obj["Size"]
+    return dict(sorted(out.items()))
+
+
+def _same(s3: Any, bucket: str, key: str, path: Path, remote_size: int | None) -> bool:
+    """Same file = same size AND same sha256 (kept in the object's metadata at upload).
+
+    Size alone is not enough: a rebuilt day can have the same size and different rows.
+    """
+    if remote_size is None or remote_size != path.stat().st_size:
+        return False
+    remote_hash = s3.head_object(Bucket=bucket, Key=key).get("Metadata", {}).get("sha256")
+    return remote_hash == sha256(path)
+
+
+def push(data_dir: Path, windows: Windows, s3: Any = None, bucket: str | None = None) -> dict:
+    """Upload every local file the policy keeps that is missing or different in the bucket."""
+    bucket = bucket or bucket_name()
+    s3 = s3 or client()
+    local = local_keys(data_dir)
+    dropped = set(to_delete(local, windows))
+    remote = bucket_keys(s3, bucket)
+
+    uploaded, skipped, total_bytes = [], 0, 0
+    for key, path in local.items():
+        if key in dropped:
+            continue  # retention would delete it: don't pay the upload
+        if _same(s3, bucket, key, path, remote.get(key)):
+            skipped += 1
+            continue
+        s3.upload_file(
+            str(path), bucket, key, ExtraArgs={"Metadata": {"sha256": sha256(path)}}
+        )  # big files go in parts (multipart) automatically
+        uploaded.append(key)
+        total_bytes += path.stat().st_size
+        log.info("uploaded %s (%.1f MB)", key, path.stat().st_size / 1e6)
+    log.info("push: %d uploaded (%.1f MB), %d already there", len(uploaded), total_bytes / 1e6,
+             skipped)
+    return {"uploaded": uploaded, "skipped": skipped, "bytes": total_bytes}
+
+
+def pull(data_dir: Path, s3: Any = None, bucket: str | None = None) -> dict:
+    """Download every bucket file that is missing or different locally (a fresh machine)."""
+    bucket = bucket or bucket_name()
+    s3 = s3 or client()
+    downloaded, skipped, total_bytes = [], 0, 0
+    for key, size in bucket_keys(s3, bucket).items():
+        path = data_dir / key
+        if path.exists() and _same(s3, bucket, key, path, size):
+            skipped += 1
+            continue
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_name(path.name + ".part")
+        s3.download_file(bucket, key, str(tmp))
+        tmp.replace(path)  # never leave a half-downloaded file under the real name
+        downloaded.append(key)
+        total_bytes += size
+        log.info("downloaded %s (%.1f MB)", key, size / 1e6)
+    log.info("pull: %d downloaded (%.1f MB), %d already here", len(downloaded),
+             total_bytes / 1e6, skipped)
+    return {"downloaded": downloaded, "skipped": skipped, "bytes": total_bytes}
+
+
+def retention(
+    data_dir: Path,
+    windows: Windows,
+    *,
+    local: bool,
+    in_bucket: bool,
+    apply: bool,
+    s3: Any = None,
+    bucket: str | None = None,
+) -> dict[str, list[str]]:
+    """Delete what the policy drops. Without apply=True it only reports (a dry run)."""
+    verb = "deleted" if apply else "would delete"
+    result: dict[str, list[str]] = {}
+    if local:
+        files = local_keys(data_dir)
+        doomed = to_delete(files, windows)
+        for key in doomed:
+            if apply:
+                files[key].unlink()
+            log.info("local: %s %s", verb, key)
+        result["local"] = doomed
+    if in_bucket:
+        bucket = bucket or bucket_name()
+        s3 = s3 or client()
+        doomed = to_delete(bucket_keys(s3, bucket), windows)
+        for key in doomed:
+            if apply:
+                s3.delete_object(Bucket=bucket, Key=key)
+            log.info("bucket: %s %s", verb, key)
+        result["bucket"] = doomed
+    log.info(
+        "retention (raw %d days, snapshots %d days)%s: %s",
+        windows.raw_days, windows.snapshot_days, "" if apply else " DRY RUN",
+        ", ".join(f"{where} {len(keys)} files" for where, keys in result.items()) or "nothing",
+    )
+    return result
+
+
+def check(s3: Any = None, bucket: str | None = None) -> None:
+    """Round trip with a tiny file: upload → list → download → compare → delete.
+
+    Proves the key, the endpoint, the bucket name and the permissions (read, write, list, delete).
+    """
+    bucket = bucket or bucket_name()
+    s3 = s3 or client()
+    key = f"_checks/{datetime.now(UTC):%Y%m%dT%H%M%SZ}-{uuid.uuid4().hex[:8]}.txt"
+    body = f"secop-ledger storage check {datetime.now(UTC).isoformat()}".encode()
+
+    s3.put_object(Bucket=bucket, Key=key, Body=body)
+    log.info("uploaded s3://%s/%s (%d bytes)", bucket, key, len(body))
+
+    listed = s3.list_objects_v2(Bucket=bucket, Prefix=key).get("Contents", [])
+    if [o["Key"] for o in listed] != [key]:
+        raise RuntimeError(f"the uploaded file is not in the listing: {listed}")
+    log.info("listed it")
+
+    downloaded = s3.get_object(Bucket=bucket, Key=key)["Body"].read()
+    if downloaded != body:
+        raise RuntimeError("the downloaded file is different from the uploaded one")
+    log.info("downloaded it: same bytes")
+
+    s3.delete_object(Bucket=bucket, Key=key)
+    left = s3.list_objects_v2(Bucket=bucket, Prefix=key).get("Contents", [])
+    if left:
+        raise RuntimeError(f"the file is still there after delete: {left}")
+    log.info("deleted it: bucket %s is ready (read, write, list, delete)", bucket)
+
+
+# --- CLI -----------------------------------------------------------------------------------------
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description="Cloud storage (S3-compatible bucket).")
+    sub = parser.add_subparsers(dest="command", required=True)
+    sub.add_parser("check", help="upload, list, download and delete a tiny test file")
+    sub.add_parser("push", help="upload new or changed files (what retention keeps)")
+    sub.add_parser("pull", help="download files that are missing or different locally")
+    ret = sub.add_parser("retention", help="delete old raw days and old snapshots")
+    ret.add_argument("--local", action="store_true", help="in the local data folder")
+    ret.add_argument("--bucket", action="store_true", help="in the bucket")
+    ret.add_argument("--apply", action="store_true", help="really delete (default: dry run)")
+    args = parser.parse_args(argv)
+    if args.command == "retention" and not (args.local or args.bucket):
+        parser.error("retention needs --local, --bucket or both")
+
+    logging.basicConfig(
+        level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s"
+    )
+    # boto3 logs every credential lookup at INFO; we only want its warnings.
+    logging.getLogger("botocore").setLevel(logging.WARNING)
+    try:
+        data_dir = Settings.from_env().data_dir
+        if args.command == "check":
+            check()
+        elif args.command == "push":
+            push(data_dir, Windows.from_env())
+        elif args.command == "pull":
+            pull(data_dir)
+        else:
+            retention(data_dir, Windows.from_env(), local=args.local, in_bucket=args.bucket,
+                      apply=args.apply)
+    except MissingSettingsError:
+        log.exception("storage is not configured")
+        return 1
+    except Exception:
+        log.exception("storage %s failed", args.command)
+        return 3
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
