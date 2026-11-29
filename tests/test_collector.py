@@ -32,7 +32,7 @@ class FakeResponse:
     def raise_for_status(self):
         pass
 
-    def json(self):
+    def json(self, **kwargs):
         return self.payload
 
 
@@ -90,7 +90,7 @@ def test_pagination_stops_on_an_empty_page():
 class BrokenBodyResponse(FakeResponse):
     """Like the 2026-11-13 run: the response starts, then the connection is reset."""
 
-    def json(self):
+    def json(self, **kwargs):
         raise requests.exceptions.ChunkedEncodingError("Connection broken: ConnectionResetError")
 
 
@@ -131,6 +131,34 @@ def test_it_gives_up_after_the_last_retry():
 
     assert len(session.calls) == 5  # 1 try + 4 retries
     assert waits == [30, 60, 90, 120]
+
+
+# --- A raw control character inside a text value -----------------------------------------------
+
+class RawBodySession(FakeSession):
+    """Answers with a real requests.Response built from bytes, so the real JSON parser runs."""
+
+    def __init__(self, body: bytes):
+        super().__init__([])
+        self.body = body
+
+    def get(self, url, params=None, timeout=None):
+        self.calls.append(params)
+        response = requests.Response()
+        response.status_code = 200
+        response.encoding = "utf-8"
+        response._content = self.body
+        return response
+
+
+def test_a_raw_control_character_inside_a_value_is_kept_as_text():
+    # Like the 2026-11-29 run: strict JSON refuses a raw tab / \x0b inside a string.
+    body = b'[{":id": "row-1", "id_contrato": "CO1.1", "objeto": "a\tb\x0bc"}]'
+    client = SocrataClient(RawBodySession(body), "test-id")
+
+    pages = list(client.iter_pages(COLUMNS, "x = 1", page_size=2))
+
+    assert pages == [[{":id": "row-1", "id_contrato": "CO1.1", "objeto": "a\tb\x0bc"}]]
 
 
 # --- Raw writer --------------------------------------------------------------------------------
