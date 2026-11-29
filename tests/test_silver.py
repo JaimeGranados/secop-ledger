@@ -18,6 +18,8 @@ from secop_ledger.silver.build import (
     OldLayoutError,
     UnknownStatusError,
     build_day,
+    raw_days,
+    raw_dir,
     silver_dir,
 )
 
@@ -253,6 +255,12 @@ def test_a_previous_snapshot_with_the_old_layout_stops_the_build(tmp_path):
     with pytest.raises(OldLayoutError, match="--all"):
         build(tmp_path, [contract(1)], day=DAY_2)
     assert not silver_dir(tmp_path, "contracts_snapshot", DAY_2).exists()
+
+
+def test_raw_days_deleted_by_retention_are_not_rebuilt(tmp_path):
+    build(tmp_path, [contract(1)])
+    (raw_dir(tmp_path, DAY) / "part-00000.parquet").unlink()  # retention keeps only the manifest
+    assert raw_days(tmp_path) == []
 
 
 def test_manifest_is_written(tmp_path):

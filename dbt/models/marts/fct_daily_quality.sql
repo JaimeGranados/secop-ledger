@@ -1,9 +1,11 @@
 -- One row per CALENDAR day from the first to the last collected day, also the days we missed
 -- (collected = false). Answers Q5 ("how dirty is the source every day?") and the pipeline numbers.
 --
--- Rule: counts come from the DATA. The manifests give only what exists nowhere else: the source
--- count(*) at download time, the run time, and how many duplicate copies silver removed.
--- assert_manifests_match_data checks that what each run SAYS it wrote is what is on disk.
+-- Rule: counts come from the DATA while its files exist. The manifests give what exists nowhere
+-- else (the source count(*) at download time, the run time, duplicate copies removed), and they are
+-- the record of a day after retention deleted its raw or snapshot files (kept forever, tiny).
+-- *_in_files = counted from the files (null after retention); assert_manifests_match_data checks
+-- that what each run SAYS it wrote is what is on disk, for every day whose files still exist.
 with collector as (
     select * from {{ ref('stg_collector_runs') }}
 ),
@@ -76,24 +78,27 @@ select
 
     -- Collector
     col.source_rows,
-    r.raw_rows,
-    r.raw_rows - col.source_rows as raw_minus_source,
+    coalesce(r.raw_rows, col.raw_rows) as raw_rows,
+    r.raw_rows as raw_rows_in_files,
+    coalesce(r.raw_rows, col.raw_rows) - col.source_rows as raw_minus_source,
     round(col.download_seconds / 60, 1) as download_minutes,
 
     -- Silver
-    s.snapshot_rows,
+    coalesce(s.snapshot_rows, sr.snapshot_rows) as snapshot_rows,
+    s.snapshot_rows as snapshot_rows_in_files,
     -- An empty quarantine file has no rows to count: 0 on a built day, unknown (null) on a missed day.
-    case when s.snapshot_rows is not null then coalesce(q.quarantine_rows, 0) end as quarantine_rows,
+    case when sr.ingest_date is not null then coalesce(q.quarantine_rows, 0) end as quarantine_rows,
     sr.duplicate_copies_removed,
-    r.raw_rows = s.snapshot_rows + coalesce(q.quarantine_rows, 0) + sr.duplicate_copies_removed
-        as silver_reconciled,
-    s.flag_value_zero,
-    s.flag_implausible_value,
-    s.flag_implausible_date,
-    s.flag_paid_over_value,
-    s.flag_invoiced_over_value,
-    s.flag_negative_pending,
-    s.flag_end_before_start,
+    coalesce(r.raw_rows, col.raw_rows)
+        = coalesce(s.snapshot_rows, sr.snapshot_rows) + coalesce(q.quarantine_rows, 0)
+          + sr.duplicate_copies_removed as silver_reconciled,
+    coalesce(s.flag_value_zero, sr.flag_value_zero) as flag_value_zero,
+    coalesce(s.flag_implausible_value, sr.flag_implausible_value) as flag_implausible_value,
+    coalesce(s.flag_implausible_date, sr.flag_implausible_date) as flag_implausible_date,
+    coalesce(s.flag_paid_over_value, sr.flag_paid_over_value) as flag_paid_over_value,
+    coalesce(s.flag_invoiced_over_value, sr.flag_invoiced_over_value) as flag_invoiced_over_value,
+    coalesce(s.flag_negative_pending, sr.flag_negative_pending) as flag_negative_pending,
+    coalesce(s.flag_end_before_start, sr.flag_end_before_start) as flag_end_before_start,
 
     -- Changes
     ch.baseline_contracts,

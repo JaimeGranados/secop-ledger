@@ -55,6 +55,16 @@ jobs:
           uv run dbt build --project-dir dbt --profiles-dir dbt
           uv run python -m secop_ledger.report --output ci-data/RESULTS.md
 
+      - name: Retention on synthetic data, then gold again (it must work without the old files)
+        env:
+          SECOP_DATA_DIR: ci-data
+          SECOP_WAREHOUSE_PATH: ci-data/warehouse.duckdb
+          SECOP_CLOUD_RAW_DAYS: "1"
+          SECOP_CLOUD_SNAPSHOT_DAYS: "1"
+        run: |
+          uv run python -m secop_ledger.storage retention --local --apply
+          uv run dbt build --project-dir dbt --profiles-dir dbt
+
       - name: Keep the report of the synthetic run
         if: always()
         uses: actions/upload-artifact@v4
