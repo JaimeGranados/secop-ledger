@@ -66,7 +66,10 @@ class SocrataClient:
                     f"{self.base_url}{path}", params=params, timeout=TIMEOUT
                 )
                 response.raise_for_status()
-                return response.json()  # the body is read here, so a broken body fails here
+                # The body is read here, so a broken body fails here. strict=False: the source
+                # sometimes sends a raw control character (e.g. a tab) inside a text value, which
+                # strict JSON refuses (the 2026-11-29 run died on page 67). Raw keeps it as text.
+                return response.json(strict=False)
             except BODY_ERRORS as error:
                 if attempt == BODY_RETRIES:
                     raise
