@@ -91,8 +91,8 @@ def bucket_name() -> str:
 def client() -> Any:
     """A boto3 S3 client. boto3 reads the AWS_* variables itself (endpoint included).
 
-    Retries in "adaptive" mode: on a throttling answer (B2's `SlowDown`: "too many requests") botocore
-    waits AND slows its own request rate, instead of giving up after 2 tries (the default mode).
+    Retries in "adaptive" mode: on a throttling answer (B2's `SlowDown`: "too many requests"),
+    botocore waits AND slows its own request rate, instead of giving up after 2 tries (the default).
     The first cloud run (2026-11-29) died that way after 1.6 GB in 15 s.
     """
     import boto3  # imported here: the rest of the pipeline does not need it
