@@ -56,6 +56,9 @@ class NotifySettings:
     server: str
     email: str | None
     token: str | None = None
+    # Where the run happens ("cloud", "pc"). Goes first in the title, so two machines that run the
+    # pipeline at the same time (a migration) never look like one. Empty = no label.
+    label: str | None = None
 
     @classmethod
     def from_env(cls) -> NotifySettings:
@@ -65,6 +68,7 @@ class NotifySettings:
             server=(os.getenv("NTFY_SERVER") or DEFAULT_SERVER).rstrip("/"),
             email=os.getenv("ALERT_EMAIL") or None,  # an address, or "yes" = the account's email
             token=os.getenv("NTFY_TOKEN") or None,
+            label=os.getenv("NTFY_LABEL") or None,
         )
 
 
@@ -80,6 +84,8 @@ def build_request(
     """URL, headers and body of the ntfy POST (kept apart from sending, so tests can check it)."""
     if len(message) > MAX_MESSAGE_CHARS:
         message = "...\n" + message[-MAX_MESSAGE_CHARS:]  # the end of a log matters most
+    if settings.label:
+        title = f"[{settings.label}] {title}"
     headers = {"Title": title, "Priority": priority}
     if tags:
         headers["Tags"] = ",".join(tags)

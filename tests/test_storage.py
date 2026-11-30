@@ -148,6 +148,32 @@ def test_pull_rebuilds_the_lake_on_an_empty_machine(tmp_path, s3):
     assert result["downloaded"]
 
 
+class NoHeadS3:
+    """Wraps the fake S3 and fails on any per-file metadata request."""
+
+    def __init__(self, s3):
+        self.s3 = s3
+
+    def __getattr__(self, name):
+        if name == "head_object":
+            raise AssertionError("quick pull must not ask for metadata per file")
+        return getattr(self.s3, name)
+
+
+def test_quick_pull_downloads_only_missing_files_without_a_request_per_file(tmp_path, s3):
+    pc, runner = tmp_path / "pc", tmp_path / "runner"
+    write_lake(pc)
+    push(pc, WINDOWS, s3=s3, bucket=BUCKET)
+    pull(runner, s3=s3, bucket=BUCKET)  # yesterday's cache
+    missing = sorted(local_keys(runner))[-1]
+    (runner / missing).unlink()  # a day the cache doesn't have yet
+
+    result = pull(runner, s3=NoHeadS3(s3), bucket=BUCKET, quick=True)
+
+    assert result["downloaded"] == [missing]
+    assert set(local_keys(runner)) == set(storage.bucket_keys(s3, BUCKET))
+
+
 def test_retention_is_a_dry_run_unless_applied(tmp_path, s3):
     write_lake(tmp_path)
     for key, path in local_keys(tmp_path).items():  # put EVERYTHING in the bucket
