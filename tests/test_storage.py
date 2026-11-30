@@ -7,6 +7,7 @@ settings from .env are removed first, so a mistake can never reach Backblaze.
 from __future__ import annotations
 
 from datetime import date, timedelta
+from pathlib import Path
 
 import boto3
 import pytest
@@ -172,6 +173,60 @@ def test_quick_pull_downloads_only_missing_files_without_a_request_per_file(tmp_
 
     assert result["downloaded"] == [missing]
     assert set(local_keys(runner)) == set(storage.bucket_keys(s3, BUCKET))
+
+
+def test_thin_keeps_what_a_run_reads_and_drops_raw_parquet_and_old_snapshots():
+    keys = {k: 1 for day in D for k in day_keys(day)}
+    thin = storage.needed_for_run(keys)
+
+    assert not [k for k in thin if k.startswith("raw/") and k.endswith(".parquet")]
+    snapshots = [k for k in thin if "contracts_snapshot" in k and k.endswith(".parquet")]
+    assert snapshots == [f"silver/contracts_snapshot/ingest_date={D[-1]}/part-00000.parquet"]
+    for k in keys:  # every manifest, attribute delta, change event and quarantine file stays
+        if k.endswith("_manifest.json") or any(
+            t in k for t in ("contracts_attributes", "contract_changes", "contracts_quarantine")
+        ):
+            assert k in thin
+
+
+def test_thin_keeps_the_raw_of_a_day_silver_has_not_built():
+    # A "collect only" day (the pull was incomplete): raw in the bucket, no silver yet.
+    keys = {k: 1 for day in D[:-1] for k in day_keys(day)}
+    keys |= {k: 1 for k in day_keys(D[-1], silver=False, changes=False)}
+    thin = storage.needed_for_run(keys)
+
+    raw = [k for k in thin if k.startswith("raw/") and k.endswith(".parquet")]
+    assert raw == [f"raw/contracts/ingest_date={D[-1]}/part-00000.parquet"]
+
+
+def test_a_pull_stopped_by_its_budget_continues_on_the_next_run(tmp_path, s3):
+    pc, runner = tmp_path / "pc", tmp_path / "runner"
+    write_lake(pc)
+    push(pc, WINDOWS, s3=s3, bucket=BUCKET)
+    everything = storage.bucket_keys(s3, BUCKET)
+    budget = sum(everything.values()) // 2
+
+    first = pull(runner, s3=s3, bucket=BUCKET, quick=True, max_bytes=budget)
+    assert first["left"] and first["bytes"] <= budget  # stopped BEFORE passing the budget
+
+    second = pull(runner, s3=s3, bucket=BUCKET, quick=True)  # the next run (the cache kept day 1)
+    assert sorted(second["downloaded"]) == sorted(first["left"])
+    assert set(local_keys(runner)) == set(everything)
+
+
+def test_a_failed_download_leaves_no_part_file(tmp_path, s3):
+    write_lake(tmp_path / "pc", D[:1])
+    push(tmp_path / "pc", WINDOWS, s3=s3, bucket=BUCKET)
+
+    class Refusing(NoHeadS3):  # like B2 after the daily cap: every download refused
+        def download_file(self, bucket, key, filename, **kwargs):
+            Path(filename).write_bytes(b"half")  # the transfer had started
+            raise RuntimeError("403 Forbidden")
+
+    with pytest.raises(RuntimeError):
+        pull(tmp_path / "runner", s3=Refusing(s3), bucket=BUCKET, quick=True)
+    assert not list((tmp_path / "runner").rglob("*.part"))
+    assert local_keys(tmp_path / "runner") == {}
 
 
 def test_big_files_move_in_few_large_parts():

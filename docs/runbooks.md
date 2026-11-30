@@ -108,8 +108,16 @@ the job log on GitHub, one foldable group per step (the runner's `data/logs/` is
 2. **`push` or `retention` FAILED:** usually the B2 key (expired, deleted) or the $0 caps. Check with
    `uv run python -m secop_ledger.storage check` on the PC. The day is still in the cache, so the next
    run pushes it.
-3. **Cache miss** (the "Restore the lake" step says no cache found): normal after 7 days without a run.
-   `pull --quick` downloads the whole lake from B2 (about 3–7 GB), once.
+3. **`pull` FAILED with exit 6 ("pull incomplete"):** not an error. The run downloads from B2 only
+   what the cache is missing, and only the part of the lake a run reads (`--thin`: no raw Parquet,
+   only the newest snapshot, about 0.9 GB). B2's free download is **1 GB a day** (B2 days are UTC), so
+   the pull stops at its 980 MB budget, the cache keeps what arrived, and the next run continues.
+   Normal after a **cache miss** (no run for 7 days). The run still **collects today and pushes it**
+   ("Collect only" step), so the day is not a gap; the next complete run builds its silver. Nothing to do.
+   **`pull` FAILED with `403 Forbidden`:** the daily B2 download cap was already used (B2 web →
+   Caps & Alerts). Wait for the reset at 00:00 UTC (19:00 Bogotá) and run again.
+   **Re-running an already collected day right after a cache miss fails in dbt** (no raw Parquet on
+   the runner): wait for the next day's run.
 4. **No run at all and no alert from GitHub:** GitHub turns scheduled workflows off after **60 days
    without repo activity**. The healthchecks.io check "SECOP Ledger cloud" goes down; turn the
    workflow on again in the Actions tab.

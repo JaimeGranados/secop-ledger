@@ -5,6 +5,7 @@ Run:
     uv run python -m secop_ledger.storage push                  # upload new or changed files
     uv run python -m secop_ledger.storage pull                  # download what is missing locally
     uv run python -m secop_ledger.storage pull --quick          # same, comparing sizes only
+    uv run python -m secop_ledger.storage pull --quick --thin --max-mb 980   # the daily cloud run
     uv run python -m secop_ledger.storage retention --bucket    # show what would be deleted
     uv run python -m secop_ledger.storage retention --bucket --local --apply   # delete it
 
@@ -29,7 +30,7 @@ and the AWS CLI read them, and moving to AWS S3 = new endpoint + new keys:
     AWS_DEFAULT_REGION                         e.g. us-east-005
     SECOP_BUCKET                               the bucket name
 
-Exit codes: 0 OK · 1 missing settings · 3 any other error
+Exit codes: 0 OK · 1 missing settings · 3 any other error · 6 pull stopped by its budget (--max-mb)
 """
 
 from __future__ import annotations
@@ -66,6 +67,10 @@ DEFAULT_SNAPSHOT_DAYS = 7
 # The folders of the data lake that live in the bucket. Not: logs, the DuckDB spill folder,
 # the warehouse (gold is rebuilt by dbt every run).
 LAKE_PREFIXES = ("raw/contracts/", "silver/")
+PART_SUFFIX = ".part"  # a download in progress: never a lake file
+
+# Exit code of `pull` when the download budget stopped it: not an error, the next run continues.
+EXIT_PULL_INCOMPLETE = 6
 
 _KEY = re.compile(r"^(?P<table>.+)/ingest_date=(?P<day>\d{4}-\d{2}-\d{2})/(?P<file>[^/]+)$")
 
@@ -187,7 +192,8 @@ def local_keys(data_dir: Path) -> dict[str, Path]:
         if not root.exists():
             continue
         for path in root.rglob("*"):
-            if not path.is_file() or any(p.endswith(".tmp") for p in path.parts):
+            if (not path.is_file() or any(p.endswith(".tmp") for p in path.parts)
+                    or path.name.endswith(PART_SUFFIX)):
                 continue
             out[path.relative_to(data_dir).as_posix()] = path
     return dict(sorted(out.items()))
@@ -252,8 +258,42 @@ def push(data_dir: Path, windows: Windows, s3: Any = None, bucket: str | None = 
     return {"uploaded": uploaded, "skipped": skipped, "bytes": total_bytes}
 
 
+def needed_for_run(keys: dict[str, int]) -> dict[str, int]:
+    """The part of the lake a daily run reads ("thin"), from a {key: size} listing.
+
+    Kept: every manifest, all attribute deltas, change events and quarantine, and only the NEWEST
+    snapshot (today is compared with it). Left out: raw Parquet (silver only reads today's, which
+    the run downloads itself) and older snapshots (gold reads their numbers from the manifests).
+    About 0.9 GB instead of about 5 GB.
+    Exception, same safety rule as retention: the raw of a day silver has NOT built yet is kept
+    (a "collect only" day), or that day would never get its silver.
+    """
+    parsed = {k: p for k in keys if (p := _parse(k))}
+    snapshot_days = [d for (t, d, f) in parsed.values()
+                     if t == "silver/contracts_snapshot" and f.endswith(".parquet")]
+    newest = max(snapshot_days, default=None)
+    silver_built = {d for (t, d, f) in parsed.values()
+                    if t == "silver/contracts_snapshot" and f == "_manifest.json"}
+    out = {}
+    for key, size in keys.items():
+        if key in parsed and parsed[key][2].endswith(".parquet"):
+            table, day, _ = parsed[key]
+            if (table == "raw/contracts" and day in silver_built) or (
+                table == "silver/contracts_snapshot" and day != newest
+            ):
+                continue
+        out[key] = size
+    return out
+
+
 def pull(
-    data_dir: Path, s3: Any = None, bucket: str | None = None, *, quick: bool = False
+    data_dir: Path,
+    s3: Any = None,
+    bucket: str | None = None,
+    *,
+    quick: bool = False,
+    thin: bool = False,
+    max_bytes: int | None = None,
 ) -> dict:
     """Download every bucket file that is missing or different locally (a fresh machine).
 
@@ -261,27 +301,45 @@ def pull(
     the GitHub Actions cache already holds the lake and only the newest files can be missing. The
     bucket grows by about 10 files a day, and B2 gives 2,500 free metadata requests a day: a full
     check would pass that after some months.
+
+    thin=True downloads only what a daily run reads (`needed_for_run`).
+
+    max_bytes: a download budget. B2's free download is 1 GB a DAY (with $0 caps, a passed cap
+    refuses every request: the 2026-11-29 cloud runs). A file that would pass the budget is left
+    for the next run ("left" in the result); smallest files go first, so a budget run never
+    wastes bytes on a half file. With the cache saved after every run, a big pull finishes over
+    several days.
     """
     bucket = bucket or bucket_name()
     s3 = s3 or client()
-    downloaded, skipped, total_bytes = [], 0, 0
-    for key, size in bucket_keys(s3, bucket).items():
+    remote = bucket_keys(s3, bucket)
+    if thin:
+        remote = needed_for_run(remote)
+    downloaded, left, skipped, total_bytes = [], [], 0, 0
+    for key, size in sorted(remote.items(), key=lambda kv: (kv[1], kv[0])):
         path = data_dir / key
         same_size = path.exists() and path.stat().st_size == size
         if (quick and same_size) or (not quick and path.exists()
                                      and _same(s3, bucket, key, path, size)):
             skipped += 1
             continue
+        if max_bytes is not None and total_bytes + size > max_bytes:
+            left.append(key)
+            continue
         path.parent.mkdir(parents=True, exist_ok=True)
-        tmp = path.with_name(path.name + ".part")
-        s3.download_file(bucket, key, str(tmp), Config=transfer_config())
+        tmp = path.with_name(path.name + PART_SUFFIX)
+        try:
+            s3.download_file(bucket, key, str(tmp), Config=transfer_config())
+        except BaseException:
+            tmp.unlink(missing_ok=True)  # never cache or push a half-downloaded file
+            raise
         tmp.replace(path)  # never leave a half-downloaded file under the real name
         downloaded.append(key)
         total_bytes += size
         log.info("downloaded %s (%.1f MB)", key, size / 1e6)
-    log.info("pull: %d downloaded (%.1f MB), %d already here", len(downloaded),
-             total_bytes / 1e6, skipped)
-    return {"downloaded": downloaded, "skipped": skipped, "bytes": total_bytes}
+    log.info("pull: %d downloaded (%.1f MB), %d already here, %d left for the next run",
+             len(downloaded), total_bytes / 1e6, skipped, len(left))
+    return {"downloaded": downloaded, "skipped": skipped, "bytes": total_bytes, "left": left}
 
 
 def retention(
@@ -362,6 +420,10 @@ def main(argv: list[str] | None = None) -> int:
     pul = sub.add_parser("pull", help="download files that are missing or different locally")
     pul.add_argument("--quick", action="store_true",
                      help="compare by size only (no request per file): for the daily cloud run")
+    pul.add_argument("--thin", action="store_true",
+                     help="only what a daily run reads: no raw Parquet, only the newest snapshot")
+    pul.add_argument("--max-mb", type=int,
+                     help="download budget; past it, exit 6 and the next run continues")
     ret = sub.add_parser("retention", help="delete old raw days and old snapshots")
     ret.add_argument("--local", action="store_true", help="in the local data folder")
     ret.add_argument("--bucket", action="store_true", help="in the bucket")
@@ -382,7 +444,13 @@ def main(argv: list[str] | None = None) -> int:
         elif args.command == "push":
             push(data_dir, Windows.from_env())
         elif args.command == "pull":
-            pull(data_dir, quick=args.quick)
+            max_bytes = args.max_mb * 1_000_000 if args.max_mb else None
+            result = pull(data_dir, quick=args.quick, thin=args.thin, max_bytes=max_bytes)
+            if result["left"]:
+                log.error("pull incomplete: %d files left after the %d MB budget; the next run "
+                          "continues (B2 free download: 1 GB a day)", len(result["left"]),
+                          args.max_mb)
+                return EXIT_PULL_INCOMPLETE
         else:
             retention(data_dir, Windows.from_env(), local=args.local, in_bucket=args.bucket,
                       apply=args.apply)
