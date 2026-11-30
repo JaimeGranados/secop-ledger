@@ -10,9 +10,11 @@ import pytest
 import requests
 
 from secop_ledger.config import Settings
+from secop_ledger.contract import load
 from secop_ledger.ingest import raw_writer
 from secop_ledger.ingest.collect import (
     CountMismatchError,
+    SchemaDriftError,
     SourceRefreshedError,
     check_count,
     collect,
@@ -234,6 +236,13 @@ def test_zero_rows_from_the_source_fails():
 
 # --- The source reloads in the middle of the download (2026-11-25) ------------------------------
 
+def test_column_types_are_read_from_the_dataset_metadata():
+    meta = {"columns": [{"fieldName": "valor_pagado", "dataTypeName": "number"},
+                        {"fieldName": "fecha_de_firma", "dataTypeName": "calendar_date"}]}
+    types = SocrataClient(FakeSession([meta]), "test-id").column_types()
+    assert types == {"valor_pagado": "number", "fecha_de_firma": "calendar_date"}
+
+
 def test_rows_updated_at_is_read_from_the_dataset_metadata():
     session = FakeSession([{"rowsUpdatedAt": 1795687978, "columns": []}])
     assert SocrataClient(session, "test-id").rows_updated_at() == 1795687978
@@ -242,13 +251,15 @@ def test_rows_updated_at_is_read_from_the_dataset_metadata():
 class FakeClient:
     """A source that can reload between calls. `versions` = rowsUpdatedAt answers, in order."""
 
-    def __init__(self, versions, rows_per_try):
+    def __init__(self, versions, rows_per_try, source_types=None):
         self.versions = list(versions)
         self.rows_per_try = list(rows_per_try)
         self.downloads = 0
+        # Default: exactly what the data contract expects.
+        self.source_types = source_types or {c.name: c.source_type for c in load().columns}
 
-    def column_names(self):
-        return set(SELECTED_COLUMNS)
+    def column_types(self):
+        return dict(self.source_types)
 
     def rows_updated_at(self):
         return self.versions.pop(0)
@@ -315,3 +326,43 @@ def test_keep_awake_blocks_sleep_and_always_gives_it_back():
         raise RuntimeError("the download failed")
 
     assert calls == [ES_CONTINUOUS | ES_SYSTEM_REQUIRED, ES_CONTINUOUS]
+
+
+# --- Data contract -------------------------------------------------------------------------------
+
+def _contract_types():
+    return {c.name: c.source_type for c in load().columns}
+
+
+def test_a_missing_column_stops_before_downloading(tmp_path):
+    types = _contract_types()
+    del types["valor_pagado"]
+    client = FakeClient(versions=[100, 100], rows_per_try=[make_rows([1])], source_types=types)
+
+    with pytest.raises(SchemaDriftError, match="valor_pagado"):
+        collect(_settings(tmp_path), DAY, client=client)
+    assert client.downloads == 0  # stopped before the download
+    assert not raw_writer.partition_dir(tmp_path, DAY).exists()
+
+
+def test_a_changed_type_still_saves_the_day_and_records_it(tmp_path):
+    # A lost day is lost for good: raw stores text, so a type change only warns.
+    types = _contract_types() | {"valor_pagado": "text"}
+    client = FakeClient(versions=[100, 100], rows_per_try=[make_rows([1, 2])], source_types=types)
+
+    assert collect(_settings(tmp_path), DAY, client=client) == 0
+
+    manifest = json.loads(
+        (raw_writer.partition_dir(tmp_path, DAY) / "_manifest.json").read_text(encoding="utf-8"))
+    assert manifest["rows"] == 2
+    assert manifest["contract"]["version"] == load().version
+    assert manifest["contract"]["type_changes"] == {
+        "valor_pagado": {"expected": "number", "actual": "text"}}
+
+
+def test_a_source_that_matches_the_contract_records_no_changes(tmp_path):
+    client = FakeClient(versions=[100, 100], rows_per_try=[make_rows([1])])
+    assert collect(_settings(tmp_path), DAY, client=client) == 0
+    manifest = json.loads(
+        (raw_writer.partition_dir(tmp_path, DAY) / "_manifest.json").read_text(encoding="utf-8"))
+    assert manifest["contract"]["type_changes"] == {}

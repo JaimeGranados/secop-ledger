@@ -1622,6 +1622,7 @@ dependencies = [
     { name = "duckdb" },
     { name = "pyarrow" },
     { name = "python-dotenv" },
+    { name = "pyyaml" },
     { name = "requests" },
 ]
 
@@ -1639,6 +1640,7 @@ requires-dist = [
     { name = "duckdb", specifier = ">=2.0.0" },
     { name = "pyarrow", specifier = ">=18.0" },
     { name = "python-dotenv", specifier = ">=1.0" },
+    { name = "pyyaml", specifier = ">=6.0.4" },
     { name = "requests", specifier = ">=2.32" },
 ]
 

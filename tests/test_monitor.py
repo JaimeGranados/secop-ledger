@@ -185,3 +185,20 @@ def test_an_ok_day_is_sent_silently_and_a_failed_day_urgently():
     checks.notify_result(D, run_checks(history(rows=1), D), settings=SETTINGS, post=post)
     assert [c["headers"]["Priority"] for c in post.calls] == ["min", "urgent"]
     assert post.calls[1]["headers"]["Click"].endswith("#row-count-drop")
+
+
+def test_a_changed_source_type_is_a_warning_with_its_runbook():
+    days = history()
+    change = {"valor_pagado": {"expected": "number", "actual": "text"}}
+    days[D]["contract"] = {"version": "1.0.0", "type_changes": change}
+    c = by_name(run_checks(days, D))["data contract"]
+    assert c.status == "WARN" and c.runbook == "type-drift"
+    assert "valor_pagado number -> text" in c.detail
+
+
+def test_the_contract_check_is_ok_when_the_source_matches_or_the_manifest_is_old():
+    days = history()
+    assert by_name(run_checks(days, D))["data contract"].status == "OK"  # older manifest
+    days[D]["contract"] = {"version": "1.0.0", "type_changes": {}}
+    c = by_name(run_checks(days, D))["data contract"]
+    assert c.status == "OK" and "v1.0.0" in c.detail

@@ -161,3 +161,37 @@ need), so it never reaches the disk, the repo or the README.
 | `nombre_del_banco`, `tipo_de_cuenta`, `n_mero_de_cuenta` | Not pulled |
 | `documento_proveedor` | Not pulled. `codigo_proveedor` (SECOP's own code) is the supplier key: on 2026-11-10 it was filled in 100% of the slice, with 732,852 distinct codes vs. 727,835 distinct documents (almost 1 to 1). So no hash of the personal ID is needed. (A plain hash of a 10-digit ID can be reversed by trying all numbers; if it is ever needed, use an HMAC with a secret key from `.env`.) |
 | `proveedor_adjudicado` (supplier name) | Kept locally in silver (it can be a person's name). On 2026-11-21, 91% of suppliers were people (Cédula). **Gold (`dim_supplier`) shows the name only for companies (NIT)**; people get `supplier_kind = 'person'` and no name. A dbt test (`assert_no_person_names_in_gold`) fails if a person's name reaches gold. The README shows results by **entity**, never by supplier name. |
+
+## 6. Data contract
+
+The expectations about the source live in one file:
+[`src/secop_ledger/contracts/secop_contratos.yaml`](../src/secop_ledger/contracts/secop_contratos.yaml)
+(shape inspired by the Open Data Contract Standard v3, simplified). It is a **consumer-side** contract:
+SECOP doesn't sign it; it writes down what this pipeline expects and is checked every day.
+
+| What it holds | Who reads it |
+|---|---|
+| The 57 columns, in raw order, with `source_type` (Socrata) and `type` (silver: text, money, integer, timestamp) | collector `$select`, raw writer, silver casts |
+| `required_columns` (4) | silver quarantine |
+| `tracked_columns` (7), **in order** (row_hash joins them in this order) | change detection, SCD2 |
+| `never_request` (the 20 personal columns of section 5) | collector; the loader refuses a personal column in the selected list |
+| `placeholders` (`no definido`) | silver |
+| `on_violation`, `quality` (volume, freshness, reconciliations) | documentation of what the code enforces |
+
+**Checks.** Before every download the collector reads the dataset metadata (`dataTypeName` of every
+column, 1 request) and compares it with the contract:
+
+| Source vs contract | What happens | Why |
+|---|---|---|
+| A contract column is missing | **stop**, exit 1, nothing downloaded | the `$select` would fail anyway |
+| A column changed type (e.g. `valor_pagado` number → text) | **warn**: the day is saved, the change goes to the manifest (`contract.type_changes`), the data checks send a WARN (runbook `type-drift`) | raw stores text, so nothing breaks at ingestion; silver's casts + quarantine decide row by row. A day not collected is lost for good |
+| A new column in the source | ignored | we only request what the contract lists |
+
+By hand, without downloading: `uv run python -m secop_ledger.contract`.
+
+**Two ids are numbers in the source and text in silver:** `codigo_entidad` and `nit_entidad`
+(`source_type: number`, `type: text`). They are labels; as numbers they would lose leading zeros.
+
+**Versioning:** patch = wording, minor = a new optional column or a new accepted source type, major =
+a removed, renamed or retyped column. The version is written in every raw manifest
+(`contract.version`), so each day says which contract it was checked against.

@@ -82,6 +82,12 @@ Each decision comes from a measured number.
 - **Personal data is minimized.** The 20 columns with personal data (ID numbers, bank accounts,
   officials' names) are never downloaded. 91% of suppliers are people, so gold shows a supplier's name
   only for companies; a dbt test fails if a person's name reaches gold.
+- **A data contract with the source.** [`secop_contratos.yaml`](src/secop_ledger/contracts/secop_contratos.yaml)
+  lists the 57 columns we use (source type, silver type, required, tracked), the 20 we never request,
+  and what happens when the source breaks it. The code reads its column lists from it. Before every
+  download the collector compares the source's metadata with it: a **missing column stops** the run
+  (1 s, nothing downloaded); a **changed type only warns**, because raw is all text and a day not
+  collected is lost for good.
 - **DuckDB and Parquet, no server.** 2M rows fit on one machine. DuckDB is limited to 2 GB of RAM and
   2 threads so the pipeline runs on a shared 12 GB desktop.
 
@@ -155,6 +161,7 @@ WSL). Airflow becomes the right tool with more pipelines and an always-on machin
 
 ```
 src/secop_ledger/
+  contracts/  the data contract with the source (YAML)
   ingest/     Socrata client, collector, raw writer (staging -> publish)
   silver/     typing and cleaning rules, change detection
   monitor/    data checks, notifications (ntfy), heartbeat (healthchecks.io)

@@ -1,0 +1,183 @@
+# Data contract: SECOP II - Contratos Electrónicos, as SECOP Ledger consumes it.
+#
+# A CONSUMER-SIDE contract: SECOP doesn't sign anything with us, so this file writes down what the
+# pipeline EXPECTS from the source, and the pipeline checks the source against it every day.
+# It is the single source of truth: the collector's column list, the personal-data list, the silver
+# types, the required columns and the SCD2 tracked columns are all read from here
+# (src/secop_ledger/contract.py). Changing an expectation = a reviewed diff of this file.
+#
+# Shape inspired by the Open Data Contract Standard (ODCS v3: id, version, status, description,
+# servers, schema, quality), simplified and not validated against the ODCS JSON schema.
+#
+# Types:
+#   source_type  what Socrata says the column is (metadata `dataTypeName`): text, url, number,
+#                calendar_date. Checked before every download.
+#   type         what silver stores: text, money (DECIMAL(38,2)), integer (BIGINT), timestamp.
+#                Raw always stores text (schema-on-read); silver casts, and a value that doesn't
+#                cast sends its row to quarantine.
+
+id: secop-ledger-contratos-electronicos
+version: 1.0.0  # bump: patch = wording, minor = new optional column, major = removed/retyped column
+status: active
+owner: SECOP Ledger (consumer side)
+
+description:
+  purpose: >-
+    Daily full snapshot of Colombian public contracts signed since SECOP_SLICE_START, to keep their
+    history (status, payments, added days) that the source itself does not keep.
+  limitations: >-
+    The source has repeated id_contrato rows, mixed-case statuses and an `ultima_actualizacion`
+    filled in only about half of the slice (docs/data-model.md, section 4).
+
+source:
+  platform: Socrata (datos.gov.co)
+  dataset_id: jbjy-vk9h
+  url: https://www.datos.gov.co/resource/jbjy-vk9h.json
+  metadata_url: https://www.datos.gov.co/api/views/jbjy-vk9h.json
+  slice: fecha_de_firma >= SECOP_SLICE_START (default 2025-01-01)
+  refresh: about once a day; every reload gives every row a new :id
+
+# Order = the order of the columns in the raw Parquet files.
+columns:
+  # --- Contract identity
+  - {name: id_contrato, source_type: text, type: text,
+     description: SECOP id of the contract (not unique in the source - duplicates are handled in silver)}
+  - {name: referencia_del_contrato, source_type: text, type: text}
+  - {name: proceso_de_compra, source_type: text, type: text}
+  - {name: urlproceso, source_type: url, type: text, description: link to the process on SECOP}
+  # --- Public entity
+  - {name: codigo_entidad, source_type: number, type: text,
+     description: 'entity code; a label, kept as text so it never loses leading zeros'}
+  - {name: nit_entidad, source_type: number, type: text,
+     description: 'entity tax id (NIT: an agency id, not a person); a label, kept as text'}
+  - {name: nombre_entidad, source_type: text, type: text}
+  - {name: departamento, source_type: text, type: text}
+  - {name: ciudad, source_type: text, type: text, description: '"No Definido" becomes NULL in silver'}
+  - {name: orden, source_type: text, type: text}
+  - {name: sector, source_type: text, type: text}
+  - {name: rama, source_type: text, type: text}
+  - {name: entidad_centralizada, source_type: text, type: text}
+  # --- Supplier (no personal id: codigo_proveedor is SECOP's own code and the supplier key)
+  - {name: codigo_proveedor, source_type: text, type: text, description: supplier key in gold}
+  - {name: tipodocproveedor, source_type: text, type: text}
+  - {name: proveedor_adjudicado, source_type: text, type: text,
+     description: supplier name; for people it never reaches gold (dbt test assert_no_person_names_in_gold)}
+  - {name: es_grupo, source_type: text, type: text}
+  - {name: es_pyme, source_type: text, type: text}
+  # --- What and how
+  - {name: objeto_del_contrato, source_type: text, type: text}
+  - {name: descripcion_del_proceso, source_type: text, type: text}
+  - {name: tipo_de_contrato, source_type: text, type: text}
+  - {name: modalidad_de_contratacion, source_type: text, type: text}
+  - {name: justificacion_modalidad_de, source_type: text, type: text}
+  - {name: codigo_de_categoria_principal, source_type: text, type: text}
+  - {name: condiciones_de_entrega, source_type: text, type: text}
+  - {name: origen_de_los_recursos, source_type: text, type: text}
+  - {name: destino_gasto, source_type: text, type: text}
+  - {name: espostconflicto, source_type: text, type: text}
+  # --- Status and dates (tracked over time)
+  - {name: estado_contrato, source_type: text, type: text,
+     description: status; mapped to a clean value and a group by silver/status_map.csv}
+  - {name: fecha_de_firma, source_type: calendar_date, type: timestamp,
+     description: signature date; defines the slice}
+  - {name: fecha_de_inicio_del_contrato, source_type: calendar_date, type: timestamp}
+  - {name: fecha_de_fin_del_contrato, source_type: calendar_date, type: timestamp}
+  - {name: duraci_n_del_contrato, source_type: text, type: text}
+  - {name: dias_adicionados, source_type: number, type: integer,
+     description: days added to the contract after signing}
+  - {name: el_contrato_puede_ser_prorrogado, source_type: text, type: text}
+  - {name: fecha_de_notificaci_n_de_prorrogaci_n, source_type: calendar_date, type: timestamp}
+  - {name: liquidaci_n, source_type: text, type: text}
+  - {name: fecha_inicio_liquidacion, source_type: calendar_date, type: timestamp}
+  - {name: fecha_fin_liquidacion, source_type: calendar_date, type: timestamp}
+  - {name: ultima_actualizacion, source_type: calendar_date, type: timestamp,
+     description: last change date given by the source; empty in about half of the slice}
+  # --- Money (tracked over time)
+  - {name: valor_del_contrato, source_type: number, type: money}
+  - {name: valor_de_pago_adelantado, source_type: number, type: money}
+  - {name: habilita_pago_adelantado, source_type: text, type: text}
+  - {name: valor_facturado, source_type: number, type: money}
+  - {name: valor_pendiente_de_pago, source_type: number, type: money}
+  - {name: valor_pagado, source_type: number, type: money}
+  - {name: valor_amortizado, source_type: number, type: money}
+  - {name: valor_pendiente_de, source_type: number, type: money}
+  - {name: valor_pendiente_de_ejecucion, source_type: number, type: money}
+  - {name: saldo_cdp, source_type: number, type: money}
+  - {name: saldo_vigencia, source_type: number, type: money}
+  # --- Where the money comes from
+  - {name: presupuesto_general_de_la_nacion_pgn, source_type: number, type: money}
+  - {name: sistema_general_de_participaciones, source_type: number, type: money}
+  - {name: sistema_general_de_regal_as, source_type: number, type: money}
+  - {name: recursos_propios_alcald_as_gobernaciones_y_resguardos_ind_genas_, source_type: number,
+     type: money}
+  - {name: recursos_de_credito, source_type: number, type: money}
+  - {name: recursos_propios, source_type: number, type: money}
+
+# Quarantine: a row without these can't be used (silver).
+required_columns:
+  - id_contrato
+  - fecha_de_firma
+  - valor_del_contrato
+  - estado_contrato
+
+# The columns that open a new version (SCD Type 2). A typo fix in a description is not a change.
+# ORDER MATTERS: row_hash joins these values in this order. A new order gives every contract a new
+# hash, so every contract would look "changed" the next day. Only append, and rebuild if you must.
+tracked_columns:
+  - estado_contrato
+  - valor_del_contrato
+  - valor_facturado
+  - valor_pagado
+  - valor_pendiente_de_pago
+  - dias_adicionados
+  - fecha_de_fin_del_contrato
+
+# Personal data: NEVER requested from the API (data minimization), so it never reaches the disk.
+# A test checks that no column above is in this list.
+never_request:
+  reason: >-
+    Personal data of people (ID numbers, names, bank accounts, addresses). Not needed for any of the
+    five questions; the supplier key is codigo_proveedor.
+  columns:
+    - documento_proveedor
+    - nombre_representante_legal
+    - nacionalidad_representante_legal
+    - domicilio_representante_legal
+    - tipo_de_identificaci_n_representante_legal
+    - identificaci_n_representante_legal
+    - g_nero_representante_legal
+    - nombre_del_banco
+    - tipo_de_cuenta
+    - n_mero_de_cuenta
+    - nombre_ordenador_del_gasto
+    - tipo_de_documento_ordenador_del_gasto
+    - n_mero_de_documento_ordenador_del_gasto
+    - nombre_supervisor
+    - tipo_de_documento_supervisor
+    - n_mero_de_documento_supervisor
+    - nombre_ordenador_de_pago
+    - tipo_de_documento_ordenador_de_pago
+    - n_mero_de_documento_ordenador_de_pago
+    - direcci_n_de_ejecuci_n_del_contrato
+
+# Text that means "unknown": NULL in silver (compared in lower case).
+placeholders: ["no definido"]
+
+# What happens when the source breaks the contract. "stop" loses nothing that can't be rebuilt;
+# "warn" keeps the day, because a day not collected is lost for good.
+on_violation:
+  missing_column: stop  # the $select would fail anyway; collector exit 1, before downloading
+  type_change: warn     # raw is all text, so the day is still saved; recorded in the manifest,
+                        # the data checks send a WARN, and silver's casts + quarantine decide per row
+  unknown_status: stop  # silver stops; raw keeps the day -> add the value to status_map.csv, run again
+
+quality:
+  volume:
+    count_matches_source: 0.005   # written rows vs source count(*): collector exit 2 past 0.5 %
+    max_row_drop: 0.01            # vs the previous day: data check FAIL past 1 % (the slice only grows)
+  freshness:
+    source_reload: daily          # data check WARN when rowsUpdatedAt did not move since the last day
+  reconciliation:
+    - raw rows = silver snapshot + quarantine + duplicates removed
+    - today = previous + new - disappeared (change events)
+    - current SCD2 versions = latest snapshot, contract by contract (dbt test)

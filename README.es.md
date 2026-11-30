@@ -88,6 +88,12 @@ Cada decisión sale de un número medido.
   bancarias, nombres de funcionarios) nunca se descargan. El 91% de los proveedores son personas, así
   que gold muestra el nombre del proveedor solo si es una empresa; un test de dbt falla si el nombre de
   una persona llega a gold.
+- **Un contrato de datos con la fuente.** [`secop_contratos.yaml`](src/secop_ledger/contracts/secop_contratos.yaml)
+  lista las 57 columnas que usamos (tipo en la fuente, tipo en silver, obligatoria, rastreada), las 20
+  que nunca pedimos, y qué pasa cuando la fuente lo rompe. El código lee sus listas de columnas de ahí.
+  Antes de cada descarga el recolector compara los metadatos de la fuente con el contrato: si **falta
+  una columna, se detiene** (1 s, nada descargado); si **cambia un tipo, solo avisa**, porque raw es
+  todo texto y un día no recolectado se pierde para siempre.
 - **DuckDB y Parquet, sin servidor.** 2M de filas caben en una máquina. DuckDB está limitado a 2 GB de
   RAM y 2 hilos para que el pipeline corra en un PC de escritorio compartido de 12 GB.
 
@@ -168,6 +174,7 @@ una máquina siempre encendida.
 
 ```
 src/secop_ledger/
+  contracts/  el contrato de datos con la fuente (YAML)
   ingest/     cliente Socrata, recolector, escritor de raw (staging -> publicar)
   silver/     reglas de tipos y limpieza, detección de cambios
   monitor/    chequeos de datos, notificaciones (ntfy), heartbeat (healthchecks.io)

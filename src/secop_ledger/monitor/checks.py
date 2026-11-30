@@ -69,6 +69,7 @@ def run_checks(manifests: dict[date, dict[str, Any]], day: date) -> list[Check]:
         _check_refreshed(today, prev, prev_day),
         _check_row_drop(today, prev, prev_day),
         _check_slow(today, [manifests[d] for d in earlier[-SLOW_WINDOW:]]),
+        _check_contract(today),
     ]
 
 
@@ -120,6 +121,22 @@ def _check_slow(today: dict, previous: list[dict]) -> Check:
     if seconds > SLOW_FACTOR * median:
         return Check("run time", "WARN", detail, "slow-run")
     return Check("run time", "OK", detail)
+
+
+def _check_contract(today: dict) -> Check:
+    """The source compared with the data contract before the download (in the manifest).
+
+    A missing column already stopped the collector; a changed TYPE was only recorded (the day is
+    saved as text), so this is where it becomes visible.
+    """
+    contract = today.get("contract")
+    if contract is None:
+        return Check("data contract", "OK", "not checked (older manifest)")
+    changes = contract.get("type_changes") or {}
+    if changes:
+        listed = ", ".join(f"{c} {v['expected']} -> {v['actual']}" for c, v in changes.items())
+        return Check("data contract", "WARN", f"source types changed: {listed}", "type-drift")
+    return Check("data contract", "OK", f"source matches contract v{contract.get('version')}")
 
 
 def _when(unix_seconds: int) -> str:
