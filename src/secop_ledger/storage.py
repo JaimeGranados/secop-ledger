@@ -457,10 +457,29 @@ def main(argv: list[str] | None = None) -> int:
     except MissingSettingsError:
         log.exception("storage is not configured")
         return 1
-    except Exception:
+    except Exception as error:
         log.exception("storage %s failed", args.command)
+        log.error("reason: %s", explain(error))  # the last line: what the alert shows first
         return 3
     return 0
+
+
+def explain(error: Exception) -> str:
+    """One line a person can act on, for common bucket errors (the traceback stays in the log)."""
+    response = getattr(error, "response", None) or {}
+    code = str(response.get("Error", {}).get("Code", ""))
+    status = response.get("ResponseMetadata", {}).get("HTTPStatusCode")
+    if status == 403 or code in ("403", "AccessDenied", "Forbidden"):
+        return ("the bucket refused the request (403): usually a B2 daily cap is used up "
+                "(B2 web -> Caps & Alerts; resets 00:00 UTC = 19:00 Bogota), else a wrong or "
+                "expired key")
+    if code in ("SlowDown", "503") or status == 503:
+        return "the bucket asked us to slow down (SlowDown) even after the retries; run again later"
+    if code in ("InvalidAccessKeyId", "SignatureDoesNotMatch") or status == 401:
+        return "the key is wrong: check AWS_ACCESS_KEY_ID / AWS_SECRET_ACCESS_KEY"
+    if code == "NoSuchBucket":
+        return "the bucket does not exist: check SECOP_BUCKET"
+    return f"{type(error).__name__}: {error}"
 
 
 if __name__ == "__main__":
