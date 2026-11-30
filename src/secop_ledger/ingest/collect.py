@@ -4,7 +4,9 @@ Run:  uv run python -m secop_ledger.ingest.collect [--date YYYY-MM-DD] [--force]
 
 Exit codes (so a scheduler or Airflow can see the failure):
     0  snapshot published, or already collected for that day
-    1  the source schema changed (a column we need is missing)
+    1  the source broke the data contract: a column we need is missing
+       (a changed column TYPE only warns: raw is all text, so the day is still saved; it is
+       recorded in the manifest and the data checks send a WARN)
     2  the row count does not match the source count
     3  any other error (network, disk...)
     4  the source reloaded during the download, on every try
@@ -18,6 +20,7 @@ import sys
 import time
 from datetime import UTC, date, datetime
 
+from secop_ledger import contract as data_contract
 from secop_ledger.config import DATASET_ID, Settings
 from secop_ledger.ingest import raw_writer
 from secop_ledger.ingest.columns import SELECTED_COLUMNS
@@ -88,7 +91,7 @@ def collect(
     with keep_awake():
         for attempt in range(1, MAX_ATTEMPTS + 1):
             try:
-                written, expected, version = _download(client, settings, ingest_date)
+                written, expected, version, report = _download(client, settings, ingest_date)
                 break
             except SourceRefreshedError:
                 if attempt == MAX_ATTEMPTS:
@@ -111,19 +114,36 @@ def collect(
             "finished_at": datetime.now(UTC).isoformat(),
             "seconds": round(time.monotonic() - t0, 1),  # all tries together
             "columns": ["socrata_id", *SELECTED_COLUMNS],
+            # The source compared with the data contract before the download (read by the checks).
+            "contract": {
+                "id": _contract().id,
+                "version": _contract().version,
+                "type_changes": report.type_changes,
+            },
         },
     )
     return 0
 
 
+def _contract() -> data_contract.Contract:
+    return data_contract.load()
+
+
 def _download(
     client: SocrataClient, settings: Settings, ingest_date: date
-) -> tuple[int, int, int]:
-    """One full read into staging. Returns (rows written, source count, source version)."""
-    # 1. Contract check: stop before downloading anything if the source dropped a column.
-    missing = set(SELECTED_COLUMNS) - client.column_names()
-    if missing:
-        raise SchemaDriftError(f"columns missing in the source: {sorted(missing)}")
+) -> tuple[int, int, int, data_contract.SourceReport]:
+    """One full read into staging.
+
+    Returns (rows written, source count, source version, the source compared with the contract).
+    """
+    # 1. Data contract check, from the metadata (1 s, before downloading 2M rows).
+    report = data_contract.compare_source(_contract(), client.column_types())
+    if report.missing:  # the $select would fail anyway: stop with a clear reason
+        raise SchemaDriftError(f"columns missing in the source: {list(report.missing)}")
+    for name, change in report.type_changes.items():
+        # Not a stop: raw stores text, so today's data is still saved (a lost day is lost for good).
+        log.warning("data contract: %s changed type %s -> %s", name, change["expected"],
+                    change["actual"])
 
     # 2. What the source says we should get, and which version of the source it is.
     where = slice_filter(settings.slice_start)
@@ -141,7 +161,7 @@ def _download(
     except BaseException:
         raw_writer.discard(settings.data_dir, ingest_date)
         raise
-    return written, expected, version
+    return written, expected, version, report
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -157,7 +177,7 @@ def main(argv: list[str] | None = None) -> int:
     try:
         return collect(Settings.from_env(), args.date, args.force)
     except SchemaDriftError:
-        log.exception("schema drift")
+        log.exception("schema drift (data contract broken)")
         return 1
     except CountMismatchError:
         log.exception("reconciliation failed")

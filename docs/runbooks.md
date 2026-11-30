@@ -26,9 +26,22 @@ In the cloud (GitHub Actions) it also runs `push → retention`: see [cloud-run]
 **Alert:** `collect FAILED`, exit code 1. The source dropped or renamed a column we need.
 Nothing was downloaded.
 
-1. The log lists the missing columns. Check the dataset page on datos.gov.co.
-2. Renamed column → update `SELECTED_COLUMNS` and the silver mapping, with a test. Removed column →
-   decide if silver can live without it. This needs a code change and a PR, not a re-run.
+1. The log lists the missing columns. Check the dataset page on datos.gov.co, or compare the
+   source with the data contract without downloading: `uv run python -m secop_ledger.contract`.
+2. Renamed column → rename it in the data contract (`src/secop_ledger/contracts/secop_contratos.yaml`)
+   and bump its major version; check the silver SQL and dbt models that use the name. Removed column →
+   decide if silver can live without it. This needs a PR, not a re-run.
+
+## type-drift
+
+**Alert:** the daily summary is `WARN` with `data contract: source types changed: <column> <old> -> <new>`.
+The day **was collected** (raw stores every value as text), so nothing is lost.
+
+1. Check the column on datos.gov.co, or run `uv run python -m secop_ledger.contract`.
+2. A money or date column that is now `text`: silver still casts it; values that don't cast send their
+   rows to quarantine. Look at today's quarantine count (`fct_daily_quality`).
+3. If the new type is the new normal, update `source_type` in the data contract (minor version bump).
+   The WARN repeats every day until the contract and the source agree again.
 
 ## count-mismatch
 

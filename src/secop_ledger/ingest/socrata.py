@@ -81,10 +81,11 @@ class SocrataClient:
                 self.sleep(wait)
         raise AssertionError("unreachable")
 
-    def column_names(self) -> set[str]:
-        """Column names the dataset has today (from the dataset metadata)."""
+    def column_types(self) -> dict[str, str]:
+        """Columns the dataset has today and their Socrata type (text, number, calendar_date, ...),
+        from the dataset metadata. Compared with the data contract before every download."""
         meta = self._get(f"/api/views/{self.dataset_id}.json")
-        return {col["fieldName"] for col in meta["columns"]}
+        return {col["fieldName"]: col["dataTypeName"] for col in meta["columns"]}
 
     def rows_updated_at(self) -> int:
         """When the source last reloaded its rows (Unix seconds, from the dataset metadata).

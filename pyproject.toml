@@ -11,6 +11,7 @@ dependencies = [
     "duckdb>=2.0.0",
     "dbt-duckdb>=1.11.1",
     "boto3>=1.44.13",
+    "pyyaml>=6.0.4",
 ]
 
 [dependency-groups]
