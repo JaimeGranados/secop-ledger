@@ -3,9 +3,11 @@
 # A GitHub runner starts EMPTY every day, so the lake (data/raw + data/silver) comes from two places:
 #   - the GitHub Actions cache = the working copy (fast, free, inside GitHub)
 #   - the B2 bucket            = the permanent copy (the truth; private)
-# `storage pull --quick` downloads from B2 only what the cache doesn't have: everything on a cache
-# miss (entries die after 7 days without use), usually nothing. A full pull every day would pass
-# B2's free egress (about 3x the stored size per month).
+# `storage pull` downloads from B2 only what the cache doesn't have (usually nothing), and only the
+# part of the lake a run reads (--thin: no raw Parquet, only the newest snapshot, about 0.9 GB).
+# B2's free download is 1 GB A DAY, and with $0 caps a passed cap refuses every request. So the pull
+# has a budget (--max-mb): past it, it stops with exit 6, the cache keeps what arrived, and the next
+# run continues. A cache miss (entries die after 7 days without use) can take more than one day.
 #
 # Then scripts/run_pipeline.sh: collect -> silver -> changes -> dbt -> checks -> push -> retention,
 # with the same alerts (ntfy) and heartbeat (healthchecks.io) as on the PC.
@@ -85,31 +87,43 @@ jobs:
           key: lake-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: lake-
 
+      # continue-on-error: an incomplete pull must not stop the day; the steps below read its result.
       - name: Pull what the cache doesn't have from the bucket
         id: pull
-        run: uv run python -m secop_ledger.storage pull --quick
+        continue-on-error: true
+        run: |
+          code=0
+          uv run python -m secop_ledger.storage pull --quick --thin --max-mb 980 || code=$?
+          echo "code=$code" >> "$GITHUB_OUTPUT"
+          exit $code
 
       - name: Pipeline (collect, silver, changes, dbt, checks, push, retention)
+        if: steps.pull.outcome == 'success'
         run: bash scripts/run_pipeline.sh
 
-      # Also after a failed step: every file in the lake is published whole (staging -> rename), so
-      # the cache is always consistent, and tomorrow's run starts from it instead of a full pull.
+      # The pipeline script sends its own alerts. A pull failure would be silent until healthchecks'
+      # grace time ends, so say it now (exit 6 = stopped by the daily budget, continues tomorrow).
+      - name: Alert that the pull is incomplete
+        if: steps.pull.outcome == 'failure'
+        run: uv run python -m secop_ledger.monitor.notify --step pull --exit-code ${{ steps.pull.outputs.code }}
+
+      # Without the whole lake silver can't run, but today's download needs nothing: collect it and
+      # push it, so the day is never a gap. The next complete run builds its silver.
+      - name: Collect only (the lake is incomplete)
+        if: steps.pull.outcome == 'failure'
+        run: bash scripts/run_pipeline.sh --collect-only
+
+      # Also after a failed step, and after an incomplete pull: every file in the lake is published
+      # whole (staging -> rename; downloads -> .part -> rename), so the cache is always consistent,
+      # and the next run continues from it instead of downloading again.
       - name: Save the lake to the cache
-        if: always() && steps.pull.outcome == 'success'
+        if: always() && steps.pull.outcome != 'skipped'
         uses: actions/cache/save@v4
         with:
           path: |
             data/raw
             data/silver
           key: lake-${{ github.run_id }}-${{ github.run_attempt }}
-
-      # The pipeline script sends its own alerts. A failure BEFORE it (the pull) would be silent until
-      # healthchecks' grace time ends, so say it now.
-      - name: Alert if the pull failed
-        if: failure() && steps.pull.outcome == 'failure'
-        run: |
-          uv run python -m secop_ledger.monitor.notify --step pull --exit-code 3
-          uv run python -m secop_ledger.monitor.heartbeat exit 3
 
       - name: Disk and lake size
         if: always()

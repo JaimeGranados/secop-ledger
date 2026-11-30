@@ -44,6 +44,14 @@ step() {
 run uv run python -m secop_ledger.monitor.heartbeat start
 
 step collect uv run python -m secop_ledger.ingest.collect
+
+# --collect-only: the lake on the runner is incomplete (the B2 pull stopped at its daily budget).
+# Silver needs yesterday's snapshot, but collect needs nothing: save today's raw day to the bucket
+# so the day is never a gap; the next complete run builds silver for it (oldest day first).
+if [ "${1:-}" = "--collect-only" ]; then
+    step push uv run python -m secop_ledger.storage push
+    stop_run 6  # healthchecks shows the day as not complete; the pull alert already said why
+fi
 step silver uv run python -m secop_ledger.silver.build
 step changes uv run python -m secop_ledger.silver.changes
 step dbt uv run dbt build --project-dir dbt --profiles-dir dbt
