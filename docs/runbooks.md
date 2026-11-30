@@ -6,6 +6,7 @@ appended, and a failed collector run publishes nothing.
 
 The daily task runs: `collect → silver → changes → dbt build → checks`. Each step runs only if the
 previous one worked.
+In the cloud (GitHub Actions) it also runs `push → retention`: see [cloud-run](#cloud-run).
 
 ## step-failed
 
@@ -94,3 +95,23 @@ non-zero exit code. This is the only alert that works when the PC is off.
    shows the step. Run it again: `powershell -File scripts/run_collector.ps1`.
 4. An end ping with a non-zero code: the ntfy alert for that step came first; follow its runbook.
    healthchecks.io shows the last 30 log lines in the ping's body.
+
+## cloud-run
+
+**Where:** GitHub → Actions → "Daily pipeline" (`.github/workflows/daily.yml`), every day at 07:17
+Bogotá. Alerts from the cloud start with `[cloud]`. The steps are the same, plus `push` (new files to
+the B2 bucket) and `retention` (old raw days and snapshots, local and in the bucket). The log is
+the job log on GitHub, one foldable group per step (the runner's `data/logs/` is not kept).
+
+1. **Run again after a fix:** Actions → Daily pipeline → **Run workflow** (branch `develop`), or
+   `gh workflow run daily.yml --ref develop`. Same day = replaced, never appended.
+2. **`push` or `retention` FAILED:** usually the B2 key (expired, deleted) or the $0 caps. Check with
+   `uv run python -m secop_ledger.storage check` on the PC. The day is still in the cache, so the next
+   run pushes it.
+3. **Cache miss** (the "Restore the lake" step says no cache found): normal after 7 days without a run.
+   `pull --quick` downloads the whole lake from B2 (about 3–7 GB), once.
+4. **No run at all and no alert from GitHub:** GitHub turns scheduled workflows off after **60 days
+   without repo activity**. The healthchecks.io check "SECOP Ledger cloud" goes down; turn the
+   workflow on again in the Actions tab.
+5. **Never push from the PC once the cloud runs:** the PC's copy of a day differs from the cloud's
+   (different download), and the cloud would not notice a same-size file.

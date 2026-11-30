@@ -1,0 +1,110 @@
+# The daily pipeline in the cloud (replaces the Task Scheduler task on my PC).
+#
+# A GitHub runner starts EMPTY every day, so the lake (data/raw + data/silver) comes from two places:
+#   - the GitHub Actions cache = the working copy (fast, free, inside GitHub)
+#   - the B2 bucket            = the permanent copy (the truth; private)
+# `storage pull --quick` downloads from B2 only what the cache doesn't have: everything on a cache
+# miss (entries die after 7 days without use), usually nothing. A full pull every day would pass
+# B2's free egress (about 3x the stored size per month).
+#
+# Then scripts/run_pipeline.sh: collect -> silver -> changes -> dbt -> checks -> push -> retention,
+# with the same alerts (ntfy) and heartbeat (healthchecks.io) as on the PC.
+name: Daily pipeline
+
+on:
+  schedule:
+    # 12:17 UTC = 07:17 in Bogotá (UTC-5, no daylight saving). Not at :00: GitHub delays or drops
+    # scheduled runs more often at the top of the hour. A late start is fine (healthchecks grace).
+    - cron: "17 12 * * *"
+  workflow_dispatch:  # "Run workflow" button, for the first run and for re-runs after a fix
+
+# Never two runs at once: both would write the same day to the same bucket. A second run waits.
+concurrency:
+  group: daily-pipeline
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+env:
+  TZ: America/Bogota  # ingest_date = today in Colombia, like on the PC (the runner is UTC)
+  UV_PYTHON: "3.14"
+  PYTHONUTF8: "1"
+  DBT_SEND_ANONYMOUS_USAGE_STATS: "false"
+  SECOP_DATA_DIR: data
+  # The runner has 4 cores and 16 GB, and nothing else runs on it (the PC limits are 2 GB / 2).
+  SECOP_DUCKDB_MEMORY_LIMIT: 8GB
+  SECOP_DUCKDB_THREADS: "4"
+  # Storage. Endpoint and region are not secret (they are in .env.example).
+  AWS_ENDPOINT_URL: https://s3.us-east-005.backblazeb2.com
+  AWS_DEFAULT_REGION: us-east-005
+  AWS_ACCESS_KEY_ID: ${{ secrets.AWS_ACCESS_KEY_ID }}
+  AWS_SECRET_ACCESS_KEY: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+  SECOP_BUCKET: ${{ secrets.SECOP_BUCKET }}
+  # Alerts: own ntfy token and own healthchecks check (not the PC ones), "[cloud]" in every title.
+  NTFY_LABEL: cloud
+  NTFY_TOPIC: ${{ secrets.NTFY_TOPIC }}
+  NTFY_TOKEN: ${{ secrets.NTFY_TOKEN }}
+  ALERT_EMAIL: ${{ secrets.ALERT_EMAIL }}
+  HC_PING_URL: ${{ secrets.HC_PING_URL }}
+  SOCRATA_APP_TOKEN: ${{ secrets.SOCRATA_APP_TOKEN }}  # optional; runners share IPs with others
+
+jobs:
+  daily:
+    name: Collect, build, check, store
+    runs-on: ubuntu-latest
+    # A normal run is about 1 h (download 35-55 min). A source reload during the download restarts
+    # it once. Past 4 h something hangs: fail, so the heartbeat and the alert say so.
+    timeout-minutes: 240
+    steps:
+      - uses: actions/checkout@v4
+
+      # The lake + today's day + the cache archive need several GB; the runner image ships with
+      # toolchains we never use. Deleting them gives about 20 GB more.
+      - name: Free disk space
+        run: |
+          df -h /
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+          df -h /
+
+      - uses: astral-sh/setup-uv@v6
+        with:
+          enable-cache: true
+
+      - name: Install
+        run: uv sync --locked
+
+      # The newest cache entry whose key starts with "lake-" (each run saves a new one).
+      - name: Restore the lake from the cache
+        id: cache
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            data/raw
+            data/silver
+          key: lake-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: lake-
+
+      - name: Pull what the cache doesn't have from the bucket
+        id: pull
+        run: uv run python -m secop_ledger.storage pull --quick
+
+      - name: Pipeline (collect, silver, changes, dbt, checks, push, retention)
+        run: bash scripts/run_pipeline.sh
+
+      # Also after a failed step: every file in the lake is published whole (staging -> rename), so
+      # the cache is always consistent, and tomorrow's run starts from it instead of a full pull.
+      - name: Save the lake to the cache
+        if: always() && steps.pull.outcome == 'success'
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            data/raw
+            data/silver
+          key: lake-${{ github.run_id }}-${{ github.run_attempt }}
+
+      - name: Disk and lake size
+        if: always()
+        run: |
+          df -h /
+          du -sh data/raw data/silver 2>/dev/null || true

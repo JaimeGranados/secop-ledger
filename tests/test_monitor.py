@@ -137,6 +137,14 @@ def test_the_token_goes_in_the_authorization_header():
     assert headers["Authorization"] == "Bearer tk_abc"
 
 
+def test_the_label_goes_first_in_the_title():
+    cloud = notify.NotifySettings("secop-test", "https://ntfy.example", None, label="cloud")
+    _, headers, _ = notify.build_request(cloud, "SECOP Ledger: collect FAILED", "m")
+    assert headers["Title"] == "[cloud] SECOP Ledger: collect FAILED"
+    _, headers, _ = notify.build_request(SETTINGS, "SECOP Ledger: collect FAILED", "m")
+    assert headers["Title"] == "SECOP Ledger: collect FAILED"  # no label, no change
+
+
 def test_a_refused_email_still_sends_the_push(caplog):
     post = FakePost(refuse_email=True)
     with_email = notify.NotifySettings("secop-test", "https://ntfy.example", "me@example.org")

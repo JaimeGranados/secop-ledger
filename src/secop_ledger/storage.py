@@ -4,6 +4,7 @@ Run:
     uv run python -m secop_ledger.storage check                 # can we read/write the bucket?
     uv run python -m secop_ledger.storage push                  # upload new or changed files
     uv run python -m secop_ledger.storage pull                  # download what is missing locally
+    uv run python -m secop_ledger.storage pull --quick          # same, comparing sizes only
     uv run python -m secop_ledger.storage retention --bucket    # show what would be deleted
     uv run python -m secop_ledger.storage retention --bucket --local --apply   # delete it
 
@@ -228,14 +229,24 @@ def push(data_dir: Path, windows: Windows, s3: Any = None, bucket: str | None = 
     return {"uploaded": uploaded, "skipped": skipped, "bytes": total_bytes}
 
 
-def pull(data_dir: Path, s3: Any = None, bucket: str | None = None) -> dict:
-    """Download every bucket file that is missing or different locally (a fresh machine)."""
+def pull(
+    data_dir: Path, s3: Any = None, bucket: str | None = None, *, quick: bool = False
+) -> dict:
+    """Download every bucket file that is missing or different locally (a fresh machine).
+
+    quick=True compares by size only: no metadata request per file. For the daily cloud run, where
+    the GitHub Actions cache already holds the lake and only the newest files can be missing. The
+    bucket grows by about 10 files a day, and B2 gives 2,500 free metadata requests a day: a full
+    check would pass that after some months.
+    """
     bucket = bucket or bucket_name()
     s3 = s3 or client()
     downloaded, skipped, total_bytes = [], 0, 0
     for key, size in bucket_keys(s3, bucket).items():
         path = data_dir / key
-        if path.exists() and _same(s3, bucket, key, path, size):
+        same_size = path.exists() and path.stat().st_size == size
+        if (quick and same_size) or (not quick and path.exists()
+                                     and _same(s3, bucket, key, path, size)):
             skipped += 1
             continue
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -325,7 +336,9 @@ def main(argv: list[str] | None = None) -> int:
     sub = parser.add_subparsers(dest="command", required=True)
     sub.add_parser("check", help="upload, list, download and delete a tiny test file")
     sub.add_parser("push", help="upload new or changed files (what retention keeps)")
-    sub.add_parser("pull", help="download files that are missing or different locally")
+    pul = sub.add_parser("pull", help="download files that are missing or different locally")
+    pul.add_argument("--quick", action="store_true",
+                     help="compare by size only (no request per file): for the daily cloud run")
     ret = sub.add_parser("retention", help="delete old raw days and old snapshots")
     ret.add_argument("--local", action="store_true", help="in the local data folder")
     ret.add_argument("--bucket", action="store_true", help="in the bucket")
@@ -346,7 +359,7 @@ def main(argv: list[str] | None = None) -> int:
         elif args.command == "push":
             push(data_dir, Windows.from_env())
         elif args.command == "pull":
-            pull(data_dir)
+            pull(data_dir, quick=args.quick)
         else:
             retention(data_dir, Windows.from_env(), local=args.local, in_bucket=args.bucket,
                       apply=args.apply)
