@@ -59,7 +59,7 @@ jobs:
     # it once. Past 4 h something hangs: fail, so the heartbeat and the alert say so.
     timeout-minutes: 240
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       # The lake + today's day + the cache archive need several GB; the runner image ships with
       # toolchains we never use. Deleting them gives about 20 GB more.
@@ -69,7 +69,7 @@ jobs:
           sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
           df -h /
 
-      - uses: astral-sh/setup-uv@v6
+      - uses: astral-sh/setup-uv@v10.4.0  # no major tags since v8
         with:
           enable-cache: true
 
@@ -79,7 +79,7 @@ jobs:
       # The newest cache entry whose key starts with "lake-" (each run saves a new one).
       - name: Restore the lake from the cache
         id: cache
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@v6
         with:
           path: |
             data/raw
@@ -92,8 +92,9 @@ jobs:
         id: pull
         continue-on-error: true
         run: |
-          code=0
-          uv run python -m secop_ledger.storage pull --quick --thin --max-mb 980 || code=$?
+          set +e
+          uv run python -m secop_ledger.storage pull --quick --thin --max-mb 980 2>&1 | tee pull.log
+          code=${PIPESTATUS[0]}
           echo "code=$code" >> "$GITHUB_OUTPUT"
           exit $code
 
@@ -102,10 +103,13 @@ jobs:
         run: bash scripts/run_pipeline.sh
 
       # The pipeline script sends its own alerts. A pull failure would be silent until healthchecks'
-      # grace time ends, so say it now (exit 6 = stopped by the daily budget, continues tomorrow).
+      # grace time ends, so say it now, with the last log lines: the last one is the reason (exit 6 =
+      # stopped by the daily budget, continues tomorrow; 3 + 403 = a B2 daily cap is used up).
       - name: Alert that the pull is incomplete
         if: steps.pull.outcome == 'failure'
-        run: uv run python -m secop_ledger.monitor.notify --step pull --exit-code ${{ steps.pull.outputs.code }}
+        run: >-
+          uv run python -m secop_ledger.monitor.notify --step pull
+          --exit-code ${{ steps.pull.outputs.code }} --log pull.log
 
       # Without the whole lake silver can't run, but today's download needs nothing: collect it and
       # push it, so the day is never a gap. The next complete run builds its silver.
@@ -118,7 +122,7 @@ jobs:
       # and the next run continues from it instead of downloading again.
       - name: Save the lake to the cache
         if: always() && steps.pull.outcome != 'skipped'
-        uses: actions/cache/save@v4
+        uses: actions/cache/save@v6
         with:
           path: |
             data/raw

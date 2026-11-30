@@ -229,6 +229,20 @@ def test_a_failed_download_leaves_no_part_file(tmp_path, s3):
     assert local_keys(tmp_path / "runner") == {}
 
 
+def test_bucket_errors_are_explained_in_one_line():
+    from botocore.exceptions import ClientError
+
+    def client_error(code, status):
+        return ClientError({"Error": {"Code": code},
+                            "ResponseMetadata": {"HTTPStatusCode": status}}, "HeadObject")
+
+    # The 2026-11-29 cloud run: a HEAD after the daily cap = a bare 403.
+    assert "Caps & Alerts" in storage.explain(client_error("403", 403))
+    assert "SlowDown" in storage.explain(client_error("SlowDown", 503))
+    assert "SECOP_BUCKET" in storage.explain(client_error("NoSuchBucket", 404))
+    assert storage.explain(ValueError("x")) == "ValueError: x"
+
+
 def test_big_files_move_in_few_large_parts():
     # The first cloud run died on B2's SlowDown: 8 MB parts, 10 at a time, 2 tries.
     cfg = storage.transfer_config()
