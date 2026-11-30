@@ -89,11 +89,33 @@ def bucket_name() -> str:
 
 
 def client() -> Any:
-    """A boto3 S3 client. boto3 reads the AWS_* variables itself (endpoint included)."""
+    """A boto3 S3 client. boto3 reads the AWS_* variables itself (endpoint included).
+
+    Retries in "adaptive" mode: on a throttling answer (B2's `SlowDown`: "too many requests") botocore
+    waits AND slows its own request rate, instead of giving up after 2 tries (the default mode).
+    The first cloud run (2026-11-29) died that way after 1.6 GB in 15 s.
+    """
     import boto3  # imported here: the rest of the pipeline does not need it
+    from botocore.config import Config
 
     bucket_name()  # fails early, with a clear message, if a setting is missing
-    return boto3.client("s3")
+    return boto3.client("s3", config=Config(retries={"mode": "adaptive", "max_attempts": 10}))
+
+
+def transfer_config() -> Any:
+    """How big files are split into parts on upload and download.
+
+    boto3's default is 8 MB parts, 10 at a time: a 540 MB raw file = about 68 requests in a burst,
+    which B2 throttles, and every download part counts against B2's 2,500 free requests a day
+    (a full pull was about 500). 100 MB parts (B2's own recommended part size), 4 at a time: about 6
+    requests per raw file, about 50 for a full pull.
+    """
+    from boto3.s3.transfer import TransferConfig
+
+    mb = 1024 * 1024
+    return TransferConfig(
+        multipart_threshold=100 * mb, multipart_chunksize=100 * mb, max_concurrency=4
+    )
 
 
 @dataclass(frozen=True)
@@ -219,7 +241,8 @@ def push(data_dir: Path, windows: Windows, s3: Any = None, bucket: str | None = 
             skipped += 1
             continue
         s3.upload_file(
-            str(path), bucket, key, ExtraArgs={"Metadata": {"sha256": sha256(path)}}
+            str(path), bucket, key, ExtraArgs={"Metadata": {"sha256": sha256(path)}},
+            Config=transfer_config(),
         )  # big files go in parts (multipart) automatically
         uploaded.append(key)
         total_bytes += path.stat().st_size
@@ -251,7 +274,7 @@ def pull(
             continue
         path.parent.mkdir(parents=True, exist_ok=True)
         tmp = path.with_name(path.name + ".part")
-        s3.download_file(bucket, key, str(tmp))
+        s3.download_file(bucket, key, str(tmp), Config=transfer_config())
         tmp.replace(path)  # never leave a half-downloaded file under the real name
         downloaded.append(key)
         total_bytes += size

@@ -103,6 +103,14 @@ jobs:
             data/silver
           key: lake-${{ github.run_id }}-${{ github.run_attempt }}
 
+      # The pipeline script sends its own alerts. A failure BEFORE it (the pull) would be silent until
+      # healthchecks' grace time ends, so say it now.
+      - name: Alert if the pull failed
+        if: failure() && steps.pull.outcome == 'failure'
+        run: |
+          uv run python -m secop_ledger.monitor.notify --step pull --exit-code 3
+          uv run python -m secop_ledger.monitor.heartbeat exit 3
+
       - name: Disk and lake size
         if: always()
         run: |
