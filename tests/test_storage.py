@@ -174,6 +174,13 @@ def test_quick_pull_downloads_only_missing_files_without_a_request_per_file(tmp_
     assert set(local_keys(runner)) == set(storage.bucket_keys(s3, BUCKET))
 
 
+def test_big_files_move_in_few_large_parts():
+    # The first cloud run died on B2's SlowDown: 8 MB parts, 10 at a time, 2 tries.
+    cfg = storage.transfer_config()
+    assert cfg.multipart_chunksize == 100 * 1024 * 1024
+    assert cfg.max_request_concurrency == 4
+
+
 def test_retention_is_a_dry_run_unless_applied(tmp_path, s3):
     write_lake(tmp_path)
     for key, path in local_keys(tmp_path).items():  # put EVERYTHING in the bucket
