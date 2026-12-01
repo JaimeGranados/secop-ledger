@@ -20,12 +20,20 @@ calendar as (
     where d.full_date between b.first_day and b.last_day
 ),
 
+-- Raw Parquet can be ALL gone: the thin cloud lake never downloads it, and on a day that was
+-- already collected (collect skips it) no new raw file is written. Then raw_rows comes from the
+-- manifests, the same fallback as after retention. Same glob as the source in _sources.yml.
 raw_counts as (
+{%- if files_exist(env_var('SECOP_DATA_DIR', 'data') ~ '/raw/contracts/ingest_date=*[0-9]/*.parquet') %}
     select
         cast(regexp_extract(filename, 'ingest_date=(\d{4}-\d{2}-\d{2})', 1) as date) as ingest_date,
         count(*) as raw_rows
     from {{ source('raw', 'contracts') }}
     group by 1
+{%- else %}
+    select cast(null as date) as ingest_date, cast(null as bigint) as raw_rows
+    where false
+{%- endif %}
 ),
 
 snapshot_counts as (
