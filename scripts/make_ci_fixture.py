@@ -14,6 +14,7 @@ exactly like on real data. Every case the pipeline has to handle appears at leas
                        contracts_attributes, but no change event
 
 Suppliers: a company (NIT, its name may reach gold) and a person (Cédula, its name must not).
+Manifests: days 1-2 like runs before the data contract (no `contract` section), day 3 with it.
 
 Usage: SECOP_DATA_DIR=ci-data uv run python scripts/make_ci_fixture.py
 """
@@ -24,11 +25,16 @@ import sys
 from datetime import UTC, date, datetime
 from typing import Any
 
+from secop_ledger import contract as data_contract
 from secop_ledger.config import Settings
 from secop_ledger.ingest import raw_writer
 from secop_ledger.ingest.columns import SELECTED_COLUMNS
 
 DAY_1, DAY_2, DAY_3 = date(2026, 1, 5), date(2026, 1, 6), date(2026, 1, 8)
+
+# The real lake mixes manifests from before the data contract (PR #25) and after it, and dbt reads
+# them all with one read_json_auto (the schemas must union). Same mix here: day 3 only.
+DAYS_WITH_CONTRACT = {DAY_3}
 
 
 def contract(n: int, letter: str, **overrides: str | None) -> dict[str, Any]:
@@ -92,10 +98,11 @@ def day_rows() -> dict[date, list[dict[str, Any]]]:
 
 def main() -> int:
     data_dir = Settings.from_env().data_dir
+    contract = data_contract.load()  # the real YAML: a broken contract fails CI here too
     for day, rows in day_rows().items():
         started = datetime.now(UTC)
         written = raw_writer.write_staging([rows], SELECTED_COLUMNS, data_dir, day)
-        raw_writer.publish(data_dir, day, {
+        manifest: dict[str, Any] = {
             "ingest_date": day.isoformat(),
             "dataset_id": "synthetic",
             "filter": "synthetic fixture for CI",
@@ -105,8 +112,15 @@ def main() -> int:
             "finished_at": datetime.now(UTC).isoformat(),
             "seconds": 0.1,
             "columns": ["socrata_id", *SELECTED_COLUMNS],
-        })
-        print(f"{day}: {written} raw rows")
+        }
+        if day in DAYS_WITH_CONTRACT:  # same shape as the collector writes (collect.py)
+            manifest["contract"] = {
+                "id": contract.id,
+                "version": contract.version,
+                "type_changes": {},
+            }
+        raw_writer.publish(data_dir, day, manifest)
+        print(f"{day}: {written} raw rows" + (" (with contract)" if "contract" in manifest else ""))
     return 0
 
 
