@@ -65,6 +65,16 @@ jobs:
           uv run python -m secop_ledger.storage retention --local --apply
           uv run dbt build --project-dir dbt --profiles-dir dbt
 
+      # The thin cloud lake has no raw Parquet at all on a day that was already collected
+      # (2026-12-01: dbt failed with "No files found"). Manifests stay; gold must still build.
+      - name: No raw Parquet at all (thin cloud lake), then gold again
+        env:
+          SECOP_DATA_DIR: ci-data
+          SECOP_WAREHOUSE_PATH: ci-data/warehouse.duckdb
+        run: |
+          rm -f ci-data/raw/contracts/ingest_date=*/*.parquet
+          uv run dbt build --project-dir dbt --profiles-dir dbt
+
       - name: Keep the report of the synthetic run
         if: always()
         uses: actions/upload-artifact@v7
