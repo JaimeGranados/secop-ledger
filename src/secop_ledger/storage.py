@@ -8,6 +8,7 @@ Run:
     uv run python -m secop_ledger.storage pull --quick --thin --max-mb 980   # the daily cloud run
     uv run python -m secop_ledger.storage retention --bucket    # show what would be deleted
     uv run python -m secop_ledger.storage retention --bucket --local --apply   # delete it
+    uv run python -m secop_ledger.storage done                  # is today complete in the bucket?
 
 The bucket mirrors the data folder: `raw/contracts/ingest_date=.../part-00000.parquet` locally is
 the same key in the bucket. ONE policy (`to_delete`) decides what is kept: `push` never uploads what
@@ -31,6 +32,7 @@ and the AWS CLI read them, and moving to AWS S3 = new endpoint + new keys:
     SECOP_BUCKET                               the bucket name
 
 Exit codes: 0 OK · 1 missing settings · 3 any other error · 6 pull stopped by its budget (--max-mb)
+· 7 `done`: the day is not complete in the bucket
 """
 
 from __future__ import annotations
@@ -71,6 +73,20 @@ PART_SUFFIX = ".part"  # a download in progress: never a lake file
 
 # Exit code of `pull` when the download budget stopped it: not an error, the next run continues.
 EXIT_PULL_INCOMPLETE = 6
+# Exit code of `done` when the day is not complete in the bucket: the workflow runs the pipeline.
+EXIT_DAY_NOT_DONE = 7
+
+# Every file a complete daily run pushes for its day ({d} = "ingest_date=YYYY-MM-DD").
+DAY_FILES = (
+    "raw/contracts/{d}/_manifest.json",
+    "raw/contracts/{d}/part-00000.parquet",
+    "silver/contracts_snapshot/{d}/_manifest.json",
+    "silver/contracts_snapshot/{d}/part-00000.parquet",
+    "silver/contracts_attributes/{d}/part-00000.parquet",
+    "silver/contracts_quarantine/{d}/part-00000.parquet",
+    "silver/contract_changes/{d}/_manifest.json",
+    "silver/contract_changes/{d}/part-00000.parquet",
+)
 
 _KEY = re.compile(r"^(?P<table>.+)/ingest_date=(?P<day>\d{4}-\d{2}-\d{2})/(?P<file>[^/]+)$")
 
@@ -342,6 +358,25 @@ def pull(
     return {"downloaded": downloaded, "skipped": skipped, "bytes": total_bytes, "left": left}
 
 
+def missing_for_day(day: date, s3: Any = None, bucket: str | None = None) -> list[str]:
+    """The files of a COMPLETE day that the bucket does not have. Empty list = the day is done.
+
+    The gate of the cloud workflow: GitHub delays or drops scheduled runs, so it is scheduled
+    several times a day and only the first run that finds today incomplete does the work.
+    The bucket decides, not the cache: push runs only after dbt and the checks, so a run that
+    failed half-way (raw collected, nothing pushed) leaves the day NOT done and a later run
+    does it again (safe: every step replaces the day, never appends).
+    """
+    bucket = bucket or bucket_name()
+    s3 = s3 or client()
+    wanted = [f.format(d=f"ingest_date={day.isoformat()}") for f in DAY_FILES]
+    have: set[str] = set()
+    for folder in sorted({k.rsplit("/", 1)[0] for k in wanted}):  # one list request per table
+        response = s3.list_objects_v2(Bucket=bucket, Prefix=f"{folder}/")
+        have |= {obj["Key"] for obj in response.get("Contents", [])}
+    return [k for k in wanted if k not in have]
+
+
 def retention(
     data_dir: Path,
     windows: Windows,
@@ -428,6 +463,9 @@ def main(argv: list[str] | None = None) -> int:
     ret.add_argument("--local", action="store_true", help="in the local data folder")
     ret.add_argument("--bucket", action="store_true", help="in the bucket")
     ret.add_argument("--apply", action="store_true", help="really delete (default: dry run)")
+    don = sub.add_parser("done", help="is every file of the day in the bucket? exit 0 yes, 7 no")
+    don.add_argument("--date", type=date.fromisoformat, default=date.today(),
+                     help="the day to check (default: today, in the TZ of the machine)")
     args = parser.parse_args(argv)
     if args.command == "retention" and not (args.local or args.bucket):
         parser.error("retention needs --local, --bucket or both")
@@ -451,6 +489,13 @@ def main(argv: list[str] | None = None) -> int:
                           "continues (B2 free download: 1 GB a day)", len(result["left"]),
                           args.max_mb)
                 return EXIT_PULL_INCOMPLETE
+        elif args.command == "done":
+            missing = missing_for_day(args.date)
+            if missing:
+                log.info("%s is not done: %d of %d files missing in the bucket (first: %s)",
+                         args.date, len(missing), len(DAY_FILES), missing[0])
+                return EXIT_DAY_NOT_DONE
+            log.info("%s is done: all %d files are in the bucket", args.date, len(DAY_FILES))
         else:
             retention(data_dir, Windows.from_env(), local=args.local, in_bucket=args.bucket,
                       apply=args.apply)
