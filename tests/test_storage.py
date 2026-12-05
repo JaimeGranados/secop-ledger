@@ -267,3 +267,36 @@ def test_retention_is_a_dry_run_unless_applied(tmp_path, s3):
     assert set(local_keys(tmp_path)) == before_local - set(planned["local"])
     assert set(storage.bucket_keys(s3, BUCKET)) == before_bucket - set(planned["bucket"])
     assert to_delete(local_keys(tmp_path), WINDOWS) == []  # running it again deletes nothing
+
+
+# --- The gate of the cloud workflow (is today already done?) -------------------------------------
+
+def test_a_day_is_done_only_when_every_file_of_it_is_in_the_bucket(tmp_path, s3):
+    write_lake(tmp_path, D[-1:])
+    assert len(storage.missing_for_day(D[-1], s3=s3, bucket=BUCKET)) == len(storage.DAY_FILES)
+
+    push(tmp_path, WINDOWS, s3=s3, bucket=BUCKET)
+    assert storage.missing_for_day(D[-1], s3=s3, bucket=BUCKET) == []
+    assert storage.missing_for_day(D[-2], s3=s3, bucket=BUCKET)  # another day: not done
+
+
+def test_a_collect_only_or_half_pushed_day_is_not_done(tmp_path, s3):
+    # "collect only" (incomplete pull): only the raw day reached the bucket
+    for key in day_keys(D[0], silver=False, changes=False):
+        s3.put_object(Bucket=BUCKET, Key=key, Body=b"x")
+    missing = storage.missing_for_day(D[0], s3=s3, bucket=BUCKET)
+    assert missing and not any(k.startswith("raw/") for k in missing)
+
+    # a push that died before the last file: the newest snapshot is missing
+    keys = [k for k in day_keys(D[1]) if not k.endswith("contracts_snapshot/ingest_date="
+                                                        f"{D[1].isoformat()}/part-00000.parquet")]
+    for key in keys:
+        s3.put_object(Bucket=BUCKET, Key=key, Body=b"x")
+    assert storage.missing_for_day(D[1], s3=s3, bucket=BUCKET) == [
+        f"silver/contracts_snapshot/ingest_date={D[1].isoformat()}/part-00000.parquet"
+    ]
+
+
+def test_day_files_are_the_files_a_complete_day_writes():
+    d = f"ingest_date={D[0].isoformat()}"
+    assert sorted(f.format(d=d) for f in storage.DAY_FILES) == sorted(day_keys(D[0]))

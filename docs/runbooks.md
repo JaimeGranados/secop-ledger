@@ -112,7 +112,9 @@ non-zero exit code. This is the only alert that works when the PC is off.
 ## cloud-run
 
 **Where:** GitHub → Actions → "Daily pipeline" (`.github/workflows/daily.yml`), every day at 07:17
-Bogotá. Alerts from the cloud start with `[cloud]`. The steps are the same, plus `push` (new files to
+Bogotá, with two backup times (10:17 and 14:17) because GitHub delays or drops scheduled runs. The
+first step asks the bucket whether today is complete (`storage done`); if it is, the run stops there
+in about a minute (green, no heartbeat ping). So most days show 1 full run + 2 short ones. Alerts from the cloud start with `[cloud]`. The steps are the same, plus `push` (new files to
 the B2 bucket) and `retention` (old raw days and snapshots, local and in the bucket). The log is
 the job log on GitHub, one foldable group per step (the runner's `data/logs/` is not kept).
 

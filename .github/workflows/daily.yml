@@ -17,7 +17,12 @@ on:
   schedule:
     # 12:17 UTC = 07:17 in Bogotá (UTC-5, no daylight saving). Not at :00: GitHub delays or drops
     # scheduled runs more often at the top of the hour. A late start is fine (healthchecks grace).
+    # GitHub's schedule is best effort: 2026-12-02 never ran, 12-04 started 8.5 h late. So two
+    # backup times (10:17 and 14:17 Bogotá); the "Is today already done?" step stops them in about
+    # a minute when an earlier run finished the day.
     - cron: "17 12 * * *"
+    - cron: "17 15 * * *"
+    - cron: "17 19 * * *"
   workflow_dispatch:  # "Run workflow" button, for the first run and for re-runs after a fix
 
 # Never two runs at once: both would write the same day to the same bucket. A second run waits.
@@ -61,14 +66,6 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
-      # The lake + today's day + the cache archive need several GB; the runner image ships with
-      # toolchains we never use. Deleting them gives about 20 GB more.
-      - name: Free disk space
-        run: |
-          df -h /
-          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
-          df -h /
-
       - uses: astral-sh/setup-uv@v10.4.0  # no major tags since v8
         with:
           enable-cache: true
@@ -76,9 +73,32 @@ jobs:
       - name: Install
         run: uv sync --locked
 
+      # The idempotency gate for the backup schedules: if every file of today is already in the
+      # bucket, an earlier run did the day; stop here (no heartbeat ping, no cache, no B2 download).
+      # The bucket decides, not the cache: a run that failed before `push` leaves the day NOT done.
+      # Fails open: if the check itself breaks, the pipeline runs (running a day twice is safe,
+      # missing a day is not). Manual runs ("Run workflow") always run.
+      - name: Is today already done?
+        id: done
+        if: github.event_name == 'schedule'
+        run: |
+          if uv run python -m secop_ledger.storage done; then
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      # The lake + today's day + the cache archive need several GB; the runner image ships with
+      # toolchains we never use. Deleting them gives about 20 GB more.
+      - name: Free disk space
+        if: steps.done.outputs.skip != 'true'
+        run: |
+          df -h /
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+          df -h /
+
       # The newest cache entry whose key starts with "lake-" (each run saves a new one).
       - name: Restore the lake from the cache
         id: cache
+        if: steps.done.outputs.skip != 'true'
         uses: actions/cache/restore@v6
         with:
           path: |
@@ -90,6 +110,7 @@ jobs:
       # continue-on-error: an incomplete pull must not stop the day; the steps below read its result.
       - name: Pull what the cache doesn't have from the bucket
         id: pull
+        if: steps.done.outputs.skip != 'true'
         continue-on-error: true
         run: |
           set +e
