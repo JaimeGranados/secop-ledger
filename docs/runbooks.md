@@ -1,5 +1,7 @@
 # Runbooks
 
+**English** · [Español](runbooks.es.md)
+
 What to do when an alert arrives. Each alert links to its section here (tap the notification).
 Logs: `data/logs/collect-YYYY-MM-DD.log`. Every step is safe to run again: a day is replaced, never
 appended, and a failed collector run publishes nothing.

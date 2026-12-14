@@ -1,8 +1,8 @@
 # Results of the business questions
 
-Generated 2026-11-21 22:41 UTC by `python -m secop_ledger.report` from the gold tables. **Do not edit by hand.**
+Generated 2026-12-14 20:10 UTC by `python -m secop_ledger.report` from the gold tables. **Do not edit by hand.**
 
-History: **2026-11-10 → 2026-11-21**, 6 days collected. Numbers that need a long history are marked in their note.
+History: **2026-11-10 → 2026-12-14**, 26 days collected. Numbers that need a long history are marked in their note.
 
 ## Q1 · Share of contracts modified after signing, by signing year
 
@@ -10,8 +10,8 @@ _"Modified" = the terms changed after signing: current status "Modificado", or a
 
 | signing_year | contracts | modified | pct_modified |
 |---|---|---|---|
-| 2025 | 1,017,004 | 262,065 | 25.8 |
-| 2026 | 993,302 | 326,691 | 32.9 |
+| 2025 | 1,017,007 | 261,747 | 25.7 |
+| 2026 | 1,021,953 | 366,135 | 35.8 |
 
 ## Q1 · Entities that modify the largest share of their contracts (entities with 1,000+ contracts)
 
@@ -19,16 +19,16 @@ _Same definition of "modified" as Q1 · share. A high share is a fact, not evide
 
 | entity | sector | contracts | modified | pct_modified |
 |---|---|---|---|---|
-| SUBRED INTEGRADA DE SERVICIOS DE SALUD NORTE E.S.E. (OFICIAL) | Salud y Protección Social | 12,725 | 11,074 | 87.0 |
-| SUBRED INTEGRADA DE SERVICIOS DE SALUD SUR E.S.E.\*\* | Salud y Protección Social | 13,540 | 11,590 | 85.6 |
-| SUBRED INTEGRADA DE SERVICIO DE SALUD CENTRO ORIENTE E.S.E 1 | Salud y Protección Social | 11,775 | 9,897 | 84.1 |
-| SUBRED INTEGRADA DE SERVICIOS DE SALUD SUR OCCIDENTE ESE. | Salud y Protección Social | 13,439 | 10,754 | 80.0 |
-| ALCALDIA LOCAL DE USAQUEN | Servicio Público | 1,135 | 728 | 64.1 |
-| ICBF REGIONAL MAGDALENA | Salud y Protección Social | 1,532 | 954 | 62.3 |
-| ICBF REGIONAL SANTANDER | Salud y Protección Social | 1,876 | 1,163 | 62.0 |
-| ALCALDIA MUNICIPAL DE GIRARDOT | Servicio Público | 2,828 | 1,741 | 61.6 |
-| ALCALDIA LOCAL DE SAN CRISTOBAL | Servicio Público | 1,934 | 1,173 | 60.7 |
-| DEPARTAMENTO NACIONAL DE PLANEACIÓN | Planeación | 3,242 | 1,960 | 60.5 |
+| SUBRED INTEGRADA DE SERVICIOS DE SALUD NORTE E.S.E. (OFICIAL) | Salud y Protección Social | 12,821 | 11,216 | 87.5 |
+| SUBRED INTEGRADA DE SERVICIOS DE SALUD SUR E.S.E.\*\* | Salud y Protección Social | 13,623 | 11,777 | 86.4 |
+| SUBRED INTEGRADA DE SERVICIO DE SALUD CENTRO ORIENTE E.S.E 1 | Salud y Protección Social | 11,869 | 9,975 | 84.0 |
+| SUBRED INTEGRADA DE SERVICIOS DE SALUD SUR OCCIDENTE ESE. | Salud y Protección Social | 13,575 | 11,174 | 82.3 |
+| ICBF REGIONAL MAGDALENA | Salud y Protección Social | 1,541 | 1,047 | 67.9 |
+| ALCALDIA LOCAL DE USAQUEN | Servicio Público | 1,155 | 765 | 66.2 |
+| ALCALDIA MUNICIPAL DE GIRARDOT | Servicio Público | 2,839 | 1,856 | 65.4 |
+| ICBF REGIONAL SANTANDER | Salud y Protección Social | 1,899 | 1,218 | 64.1 |
+| SECRETARIA DISTRITAL DE LA MUJER | Servicio Público | 2,094 | 1,317 | 62.9 |
+| ALCALDIA LOCAL DE SAN CRISTOBAL | Servicio Público | 1,952 | 1,224 | 62.7 |
 
 ## Q1 · How concentrated the modified contracts are in a few entities
 
@@ -36,7 +36,7 @@ _Share of all modified contracts that belong to the 10 entities with the most mo
 
 | entities_with_modified_contracts | modified_contracts | modified_in_top_10 | pct_in_top_10 |
 |---|---|---|---|
-| 3,358 | 588,756 | 86,922 | 14.8 |
+| 3,408 | 627,882 | 92,432 | 14.7 |
 
 ## Q2 · Added days, all contracts
 
@@ -44,7 +44,7 @@ _dias_adicionados is cumulative since signing (recorded by the source), current 
 
 | contracts | with_added_days | pct_with_added_days | median_added_days | avg_added_days | excluded_over_10_years |
 |---|---|---|---|---|---|
-| 2,010,306 | 459,495 | 22.9 | 60.0 | 64.1 | 45 |
+| 2,038,960 | 487,149 | 23.9 | 53.0 | 63.1 | 47 |
 
 ## Q2 · Added days by sector (the 10 sectors with the most contracts)
 
@@ -52,16 +52,16 @@ _Median over contracts that got added days (1 to 3,650)._ (`analysis/q2_2_added_
 
 | sector | contracts | pct_with_added_days | median_added_days |
 |---|---|---|---|
-| Servicio Público | 566,686 | 21.8 | 60.0 |
-| No aplica/No pertenece | 350,590 | 21.0 | 59.0 |
-| Salud y Protección Social | 300,849 | 30.1 | 60.0 |
-| Educación Nacional | 114,768 | 19.5 | 30.0 |
-| Trabajo | 84,507 | 18.3 | 21.0 |
-| deportes | 81,606 | 17.9 | 48.0 |
-| Ambiente y Desarrollo Sostenible | 76,191 | 23.0 | 46.0 |
-| Inclusión Social y Reconciliación | 54,486 | 29.8 | 77.0 |
-| defensa | 53,508 | 22.4 | 72.0 |
-| Cultura | 46,322 | 26.0 | 51.0 |
+| Servicio Público | 575,313 | 23.0 | 52.0 |
+| No aplica/No pertenece | 356,384 | 22.0 | 51.0 |
+| Salud y Protección Social | 304,327 | 31.0 | 60.0 |
+| Educación Nacional | 116,193 | 20.7 | 30.0 |
+| Trabajo | 84,940 | 19.3 | 18.0 |
+| deportes | 82,913 | 20.3 | 42.0 |
+| Ambiente y Desarrollo Sostenible | 77,231 | 23.3 | 45.0 |
+| defensa | 55,030 | 23.4 | 66.0 |
+| Inclusión Social y Reconciliación | 54,885 | 31.0 | 76.0 |
+| Cultura | 46,926 | 27.9 | 47.0 |
 
 ## Q2 · Added days by contract type (types with 1,000+ contracts)
 
@@ -69,17 +69,17 @@ _Median over contracts that got added days (1 to 3,650)._ (`analysis/q2_3_added_
 
 | contract_type | contracts | pct_with_added_days | median_added_days |
 |---|---|---|---|
-| Interventoría | 3,446 | 46.3 | 86.0 |
-| Obra | 17,203 | 36.0 | 60.0 |
-| Consultoría | 3,513 | 30.8 | 60.0 |
-| Otro | 61,974 | 25.2 | 61.0 |
-| Prestación de servicios | 1,752,225 | 23.4 | 60.0 |
-| Compraventa | 27,432 | 19.0 | 29.0 |
-| Arrendamiento de inmuebles | 12,858 | 16.1 | 92.0 |
-| Seguros | 3,849 | 15.4 | 62.0 |
-| Suministros | 42,722 | 14.9 | 40.0 |
-| Decreto 092 de 2017 | 79,790 | 13.1 | 60.0 |
-| Comodato | 3,094 | 8.9 | 48.0 |
+| Interventoría | 3,529 | 46.7 | 87.0 |
+| Obra | 17,871 | 36.1 | 60.0 |
+| Consultoría | 3,614 | 30.9 | 60.0 |
+| Otro | 63,544 | 26.6 | 61.0 |
+| Prestación de servicios | 1,773,986 | 24.5 | 53.0 |
+| Compraventa | 28,349 | 19.3 | 28.0 |
+| Seguros | 3,912 | 15.8 | 63.0 |
+| Suministros | 43,837 | 15.7 | 35.0 |
+| Arrendamiento de inmuebles | 13,938 | 15.3 | 92.0 |
+| Decreto 092 de 2017 | 80,956 | 13.4 | 59.0 |
+| Comodato | 3,181 | 9.3 | 48.0 |
 
 ## Q3 · Share of the contract value paid, by months since signing
 
@@ -87,11 +87,11 @@ _A cross-section on the latest collected day (each contract once, grouped by its
 
 | age_since_signing | contracts | pct_with_any_payment | median_pct_paid | excluded_paid_over_value |
 |---|---|---|---|---|
-| 0: less than 1 month | 42,284 | 0.1 | 0.0 | 0 |
-| 1: 1-2 months | 168,377 | 14.2 | 0.0 | 0 |
-| 2: 3-5 months | 222,288 | 38.9 | 0.0 | 2 |
-| 3: 6-11 months | 605,292 | 59.6 | 62.5 | 65 |
-| 4: 12+ months | 961,021 | 60.4 | 87.5 | 542 |
+| 0: less than 1 month | 8,100 | 0.1 | 0.0 | 0 |
+| 1: 1-2 months | 142,691 | 9.3 | 0.0 | 0 |
+| 2: 3-5 months | 289,446 | 39.4 | 0.0 | 2 |
+| 3: 6-11 months | 577,688 | 60.8 | 66.7 | 44 |
+| 4: 12+ months | 1,009,777 | 59.8 | 86.2 | 562 |
 
 ## Q4 · Where contracts are now (current status)
 
@@ -99,13 +99,13 @@ _"How long contracts stay in each status" needs a status to start AND end inside
 
 | status | contracts | pct |
 |---|---|---|
-| En ejecución | 959,542 | 47.7 |
-| Modificado | 507,396 | 25.2 |
-| Cerrado | 297,407 | 14.8 |
-| Terminado | 193,380 | 9.6 |
-| Aprobado | 35,688 | 1.8 |
-| Cedido | 13,532 | 0.7 |
-| Suspendido | 3,361 | 0.2 |
+| En ejecución | 949,927 | 46.6 |
+| Modificado | 533,617 | 26.2 |
+| Cerrado | 307,526 | 15.1 |
+| Terminado | 198,607 | 9.7 |
+| Aprobado | 32,947 | 1.6 |
+| Cedido | 13,347 | 0.7 |
+| Suspendido | 2,989 | 0.1 |
 
 ## Q4 · Status moves observed by the pipeline (top 10)
 
@@ -113,16 +113,16 @@ _Only moves seen since the first run. After a missed day, two moves can look lik
 
 | from_status | to_status | moves | pct_of_moves |
 |---|---|---|---|
-| Aprobado | En ejecución | 26,802 | 39.0 |
-| En ejecución | Modificado | 21,354 | 31.1 |
-| En ejecución | Cerrado | 5,005 | 7.3 |
-| En ejecución | Terminado | 4,009 | 5.8 |
-| Modificado | Cerrado | 3,330 | 4.8 |
-| Modificado | Terminado | 3,013 | 4.4 |
-| Terminado | Cerrado | 1,767 | 2.6 |
-| En ejecución | Suspendido | 584 | 0.9 |
-| Aprobado | Modificado | 525 | 0.8 |
-| Suspendido | En ejecución | 461 | 0.7 |
+| En ejecución | Modificado | 53,024 | 36.3 |
+| Aprobado | En ejecución | 52,294 | 35.8 |
+| En ejecución | Cerrado | 9,755 | 6.7 |
+| En ejecución | Terminado | 7,755 | 5.3 |
+| Modificado | Cerrado | 7,020 | 4.8 |
+| Modificado | Terminado | 5,974 | 4.1 |
+| Terminado | Cerrado | 3,363 | 2.3 |
+| Aprobado | Modificado | 1,059 | 0.7 |
+| Suspendido | Modificado | 972 | 0.7 |
+| Suspendido | En ejecución | 960 | 0.7 |
 
 ## Q5 · How dirty the source is (summary of the collected days)
 
@@ -130,7 +130,7 @@ _Every number comes from fct_daily_quality, where every collected day is reconci
 
 | calendar_days | days_collected | days_missed | duplicate_copies_removed | rows_quarantined | days_not_reconciled | changed_contracts | changed_not_dated_by_source | pct_changes_not_dated_by_source |
 |---|---|---|---|---|---|---|---|---|
-| 12 | 6 | 6 | 222 | 0 | 0 | 293,601 | 244,569 | 83.3 |
+| 35 | 26 | 9 | 222 | 0 | 0 | 739,014 | 619,017 | 83.8 |
 
 ## Q5 · Quality by day
 
@@ -150,3 +150,26 @@ _Missed days have no numbers (collected = false). Flags are counted on the snaps
 | 2026-11-19 | no | — | — | — | — | — | — | — | — | — |
 | 2026-11-20 | no | — | — | — | — | — | — | — | — | — |
 | 2026-11-21 | yes | 2,010,306 | 0 | 0 | 9,599 | 106,655 | 84.8 | 10,435 | 610 | 613 |
+| 2026-11-22 | yes | 2,010,306 | 0 | 0 | — | — | — | 10,435 | 610 | 613 |
+| 2026-11-23 | yes | 2,013,050 | 0 | 0 | 2,744 | 15,100 | 100.0 | 10,448 | 610 | 612 |
+| 2026-11-24 | yes | 2,013,363 | 0 | 0 | 313 | 5,998 | 94.7 | 10,449 | 610 | 612 |
+| 2026-11-25 | no | — | — | — | — | — | — | — | — | — |
+| 2026-11-26 | yes | 2,018,974 | 0 | 0 | 5,611 | 68,084 | 82.4 | 10,495 | 610 | 612 |
+| 2026-11-27 | yes | 2,018,974 | 0 | 0 | — | — | — | 10,495 | 610 | 612 |
+| 2026-11-28 | yes | 2,021,608 | 0 | 0 | 2,634 | 34,211 | 80.0 | 10,517 | 610 | 614 |
+| 2026-11-29 | yes | 2,027,421 | 0 | 0 | 5,813 | 62,790 | 86.1 | 10,558 | 610 | 613 |
+| 2026-11-30 | yes | 2,027,421 | 0 | 0 | — | — | — | 10,558 | 610 | 613 |
+| 2026-12-01 | yes | 2,027,681 | 0 | 0 | 260 | 9,536 | 80.8 | 10,558 | 610 | 612 |
+| 2026-12-02 | yes | 2,027,681 | 0 | 0 | — | — | — | 10,558 | 610 | 612 |
+| 2026-12-03 | yes | 2,028,539 | 0 | 0 | 858 | 28,366 | 80.2 | 10,563 | 610 | 612 |
+| 2026-12-04 | yes | 2,031,619 | 0 | 0 | 3,080 | 84,785 | 79.8 | 10,597 | 609 | 611 |
+| 2026-12-05 | yes | 2,038,684 | 0 | 0 | 7,065 | 23,391 | 82.9 | 10,648 | 609 | 610 |
+| 2026-12-06 | no | — | — | — | — | — | — | — | — | — |
+| 2026-12-07 | yes | 2,038,684 | 0 | 0 | — | — | — | 10,648 | 609 | 610 |
+| 2026-12-08 | yes | 2,038,684 | 0 | 0 | — | — | — | 10,648 | 609 | 610 |
+| 2026-12-09 | yes | 2,038,958 | 0 | 0 | 274 | 93,111 | 85.4 | 10,650 | 609 | 610 |
+| 2026-12-10 | yes | 2,038,958 | 0 | 0 | — | — | — | 10,650 | 609 | 610 |
+| 2026-12-11 | no | — | — | — | — | — | — | — | — | — |
+| 2026-12-12 | yes | 2,038,960 | 0 | 0 | 2 | 20,041 | 95.4 | 10,650 | 609 | 610 |
+| 2026-12-13 | yes | 2,038,960 | 0 | 0 | — | — | — | 10,650 | 609 | 610 |
+| 2026-12-14 | yes | 2,038,960 | 0 | 0 | — | — | — | 10,650 | 609 | 610 |

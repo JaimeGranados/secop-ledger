@@ -1,5 +1,7 @@
 # Data model
 
+**English** · [Español](data-model.es.md)
+
 This document defines **what the pipeline must answer** and **what one row means in every table**
 (the grain). Everything else (columns to pull, tables, tests) follows from it.
 
