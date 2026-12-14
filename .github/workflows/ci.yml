@@ -1,0 +1,84 @@
+# CI: lint, unit tests, and the whole pipeline end to end on synthetic data.
+# Real data is never in git (500 MB a day), so the end-to-end job builds a tiny fake history
+# (scripts/make_ci_fixture.py) and runs silver -> changes -> dbt build -> report on it.
+name: CI
+
+on:
+  pull_request:
+    branches: [develop, main]
+  push:
+    branches: [develop, main]
+
+# A new push to the same branch cancels the run still going for the old commit.
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  UV_PYTHON: "3.14"
+  PYTHONUTF8: "1"
+  DBT_SEND_ANONYMOUS_USAGE_STATS: "false"
+
+jobs:
+  test:
+    name: Lint, tests and end-to-end pipeline
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: astral-sh/setup-uv@v10.4.0  # no major tags since v8
+        with:
+          enable-cache: true
+
+      # --locked: fail if uv.lock does not match pyproject.toml (same versions as on my PC).
+      - name: Install
+        run: uv sync --locked
+
+      - name: Lint (ruff)
+        run: uv run ruff check .
+
+      - name: Unit tests (pytest)
+        run: uv run pytest -v
+
+      - name: End-to-end on synthetic data (silver, changes, dbt build, report)
+        env:
+          SECOP_DATA_DIR: ci-data
+          SECOP_WAREHOUSE_PATH: ci-data/warehouse.duckdb
+        run: |
+          uv run python scripts/make_ci_fixture.py
+          uv run python -m secop_ledger.silver.build
+          uv run python -m secop_ledger.silver.changes
+          uv run dbt build --project-dir dbt --profiles-dir dbt
+          uv run python -m secop_ledger.report --output ci-data/RESULTS.md
+
+      - name: Retention on synthetic data, then gold again (it must work without the old files)
+        env:
+          SECOP_DATA_DIR: ci-data
+          SECOP_WAREHOUSE_PATH: ci-data/warehouse.duckdb
+          SECOP_CLOUD_RAW_DAYS: "1"
+          SECOP_CLOUD_SNAPSHOT_DAYS: "1"
+        run: |
+          uv run python -m secop_ledger.storage retention --local --apply
+          uv run dbt build --project-dir dbt --profiles-dir dbt
+
+      # The thin cloud lake has no raw Parquet at all on a day that was already collected
+      # (2026-12-01: dbt failed with "No files found"). Manifests stay; gold must still build.
+      - name: No raw Parquet at all (thin cloud lake), then gold again
+        env:
+          SECOP_DATA_DIR: ci-data
+          SECOP_WAREHOUSE_PATH: ci-data/warehouse.duckdb
+        run: |
+          rm -f ci-data/raw/contracts/ingest_date=*/*.parquet
+          uv run dbt build --project-dir dbt --profiles-dir dbt
+
+      - name: Keep the report of the synthetic run
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: synthetic-results
+          path: ci-data/RESULTS.md
+          if-no-files-found: ignore

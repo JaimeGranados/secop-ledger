@@ -1,8 +1,11 @@
 # Data: never in Git (big files, and it can contain personal IDs)
 data/
+# Synthetic data built by CI (scripts/make_ci_fixture.py)
+ci-data/
 *.parquet
 *.duckdb
 *.duckdb.wal
+.tmp/
 
 # Secrets (API token, HMAC key)
 .env
@@ -14,8 +17,9 @@ __pycache__/
 venv/
 .pytest_cache/
 
-# dbt
+# dbt (.user.yml = dbt's anonymous usage id, one per machine)
 target/
+.user.yml
 dbt_packages/
 logs/
 

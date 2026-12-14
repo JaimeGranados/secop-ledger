@@ -1,0 +1,188 @@
+version: 2
+
+models:
+  - name: contract_history
+    description: >
+      SCD Type 2 history of every contract: one row per version of the 7 tracked columns.
+      `valid_from` is the day the version was first seen; `valid_to` is exclusive (null = current).
+      History starts on 2026-11-10 (first run): `opened_by = baseline` means "first seen", not the
+      real start of the contract.
+    columns:
+      - name: version_key
+        description: id_contrato@valid_from. One version per contract per day.
+        data_tests:
+          - unique
+          - not_null
+      - name: id_contrato
+        data_tests:
+          - not_null
+          - relationships:
+              arguments:
+                to: ref('dim_contract')
+                field: id_contrato
+      - name: valid_from
+        data_tests:
+          - not_null
+      - name: opened_by
+        data_tests:
+          - accepted_values:
+              arguments:
+                values: ["baseline", "new", "changed"]
+      - name: gap_days
+        description: >
+          Missing days before this version was seen (changed versions only). 0 = we know the day.
+
+  - name: dim_contract
+    description: >
+      One row per contract: what it is and who signed it (SCD Type 1, values from the last
+      snapshot where it was seen). Joins contract_history to the entity, supplier and date dims.
+    columns:
+      - name: id_contrato
+        data_tests:
+          - unique
+          - not_null
+      - name: entity_key
+        data_tests:
+          - not_null
+          - relationships:
+              arguments:
+                to: ref('dim_entity')
+                field: entity_key
+      - name: supplier_key
+        data_tests:
+          - not_null
+          - relationships:
+              arguments:
+                to: ref('dim_supplier')
+                field: supplier_key
+      - name: signed_date_key
+        data_tests:
+          - not_null
+          - relationships:
+              arguments:
+                to: ref('dim_date')
+                field: date_key
+      - name: is_active
+        description: true = present in the newest snapshot.
+
+  - name: dim_entity
+    description: One row per public entity (SCD Type 1, values from its most recently signed contract).
+    columns:
+      - name: entity_key
+        description: codigo_entidad (SECOP's code for the entity).
+        data_tests:
+          - unique
+          - not_null
+
+  - name: dim_supplier
+    description: >
+      One row per supplier (SCD Type 1). supplier_name is filled only for companies (NIT):
+      people's names are personal data and never reach gold.
+    columns:
+      - name: supplier_key
+        description: codigo_proveedor (SECOP's code, not a personal ID).
+        data_tests:
+          - unique
+          - not_null
+      - name: supplier_kind
+        data_tests:
+          - accepted_values:
+              arguments:
+                values: ["company", "person", "unknown"]
+
+  - name: dim_date
+    description: One row per calendar day, from var date_start to var date_end.
+    columns:
+      - name: date_key
+        description: yyyymmdd as an integer.
+        data_tests:
+          - unique
+          - not_null
+
+  - name: fct_contract_changes
+    description: >
+      One row per changed value: contract × day × tracked column, with the old and new value and
+      how much it moved (delta). changed_on = the day we saw it; see gap_days.
+    columns:
+      - name: change_key
+        description: id_contrato@changed_on@column_name.
+        data_tests:
+          - unique
+          - not_null
+      - name: id_contrato
+        data_tests:
+          - not_null
+          - relationships:
+              arguments:
+                to: ref('dim_contract')
+                field: id_contrato
+      - name: changed_on_date_key
+        data_tests:
+          - relationships:
+              arguments:
+                to: ref('dim_date')
+                field: date_key
+      - name: column_name
+        data_tests:
+          - accepted_values:
+              arguments:
+                values: ["estado_contrato", "valor_del_contrato", "valor_facturado", "valor_pagado",
+                         "valor_pendiente_de_pago", "dias_adicionados", "fecha_de_fin_del_contrato"]
+      - name: value_unit
+        data_tests:
+          - not_null
+      - name: delta
+        description: new - old, in COP (money) or days (added days, end date). Null for status.
+
+  - name: fct_daily_quality
+    description: >
+      One row per calendar day from the first to the last collected day, also missed days
+      (collected = false). Source size, raw/silver reconciliation, quarantine, duplicates,
+      quality flags, new/changed/disappeared contracts and changes the source did not date.
+    columns:
+      - name: ingest_date
+        data_tests:
+          - unique
+          - not_null
+      - name: date_key
+        data_tests:
+          - relationships:
+              arguments:
+                to: ref('dim_date')
+                field: date_key
+      - name: collected
+        description: false = the pipeline did not publish this day (PC off, run killed, network).
+      - name: missed_days_before
+        description: Days not collected just before this collected day.
+      - name: raw_rows_in_files
+        description: >
+          Raw rows counted from the Parquet files; null after retention deleted that day's raw
+          (raw_rows then comes from the collector manifest).
+      - name: snapshot_rows_in_files
+        description: >
+          Snapshot rows counted from the Parquet files; null after retention deleted that day's
+          snapshot (snapshot_rows and the flag counts then come from the silver manifest).
+      - name: pct_changes_not_dated_by_source
+        description: >
+          % of changed contracts whose ultima_actualizacion did not move: changes an incremental
+          pull on that column would miss.
+
+unit_tests:
+  - name: test_versions_open_on_each_change_and_close_on_the_next_event
+    description: >
+      Contract A: baseline, a change seen after a 2-day gap, then it disappears.
+      Contract B: only the baseline, so its only version is current.
+    model: contract_history
+    given:
+      - input: ref('stg_contract_changes')
+        rows:
+          - {id_contrato: A, change_type: baseline, ingest_date: 2026-11-10, estado_contrato: En ejecucion}
+          - {id_contrato: A, change_type: changed, ingest_date: 2026-11-15, prev_ingest_date: 2026-11-12, gap_days: 2, estado_contrato: Terminado}
+          - {id_contrato: A, change_type: disappeared, ingest_date: 2026-11-18}
+          - {id_contrato: B, change_type: baseline, ingest_date: 2026-11-10, estado_contrato: En ejecucion}
+    expect:
+      # every expected row needs the same columns (dbt builds them with UNION ALL)
+      rows:
+        - {version_key: A@2026-11-10, version_number: 1, valid_from: 2026-11-10, valid_to: 2026-11-15, is_current: false, gap_days: null, estado_contrato: En ejecucion}
+        - {version_key: A@2026-11-15, version_number: 2, valid_from: 2026-11-15, valid_to: 2026-11-18, is_current: false, gap_days: 2, estado_contrato: Terminado}
+        - {version_key: B@2026-11-10, version_number: 1, valid_from: 2026-11-10, valid_to: null, is_current: true, gap_days: null, estado_contrato: En ejecucion}

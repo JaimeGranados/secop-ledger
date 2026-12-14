@@ -1,0 +1,157 @@
+# The daily pipeline in the cloud (replaces the Task Scheduler task on my PC).
+#
+# A GitHub runner starts EMPTY every day, so the lake (data/raw + data/silver) comes from two places:
+#   - the GitHub Actions cache = the working copy (fast, free, inside GitHub)
+#   - the B2 bucket            = the permanent copy (the truth; private)
+# `storage pull` downloads from B2 only what the cache doesn't have (usually nothing), and only the
+# part of the lake a run reads (--thin: no raw Parquet, only the newest snapshot, about 0.9 GB).
+# B2's free download is 1 GB A DAY, and with $0 caps a passed cap refuses every request. So the pull
+# has a budget (--max-mb): past it, it stops with exit 6, the cache keeps what arrived, and the next
+# run continues. A cache miss (entries die after 7 days without use) can take more than one day.
+#
+# Then scripts/run_pipeline.sh: collect -> silver -> changes -> dbt -> checks -> push -> retention,
+# with the same alerts (ntfy) and heartbeat (healthchecks.io) as on the PC.
+name: Daily pipeline
+
+on:
+  schedule:
+    # 12:17 UTC = 07:17 in Bogotá (UTC-5, no daylight saving). Not at :00: GitHub delays or drops
+    # scheduled runs more often at the top of the hour. A late start is fine (healthchecks grace).
+    # GitHub's schedule is best effort: 2026-12-02 never ran, 12-04 started 8.5 h late. So two
+    # backup times (10:17 and 14:17 Bogotá); the "Is today already done?" step stops them in about
+    # a minute when an earlier run finished the day.
+    - cron: "17 12 * * *"
+    - cron: "17 15 * * *"
+    - cron: "17 19 * * *"
+  workflow_dispatch:  # "Run workflow" button, for the first run and for re-runs after a fix
+
+# Never two runs at once: both would write the same day to the same bucket. A second run waits.
+concurrency:
+  group: daily-pipeline
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+env:
+  TZ: America/Bogota  # ingest_date = today in Colombia, like on the PC (the runner is UTC)
+  UV_PYTHON: "3.14"
+  PYTHONUTF8: "1"
+  DBT_SEND_ANONYMOUS_USAGE_STATS: "false"
+  SECOP_DATA_DIR: data
+  # The runner has 4 cores and 16 GB, and nothing else runs on it (the PC limits are 2 GB / 2).
+  SECOP_DUCKDB_MEMORY_LIMIT: 8GB
+  SECOP_DUCKDB_THREADS: "4"
+  # Storage. Endpoint and region are not secret (they are in .env.example).
+  AWS_ENDPOINT_URL: https://s3.us-east-005.backblazeb2.com
+  AWS_DEFAULT_REGION: us-east-005
+  AWS_ACCESS_KEY_ID: ${{ secrets.AWS_ACCESS_KEY_ID }}
+  AWS_SECRET_ACCESS_KEY: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+  SECOP_BUCKET: ${{ secrets.SECOP_BUCKET }}
+  # Alerts: own ntfy token and own healthchecks check (not the PC ones), "[cloud]" in every title.
+  NTFY_LABEL: cloud
+  NTFY_TOPIC: ${{ secrets.NTFY_TOPIC }}
+  NTFY_TOKEN: ${{ secrets.NTFY_TOKEN }}
+  ALERT_EMAIL: ${{ secrets.ALERT_EMAIL }}
+  HC_PING_URL: ${{ secrets.HC_PING_URL }}
+  SOCRATA_APP_TOKEN: ${{ secrets.SOCRATA_APP_TOKEN }}  # optional; runners share IPs with others
+
+jobs:
+  daily:
+    name: Collect, build, check, store
+    runs-on: ubuntu-latest
+    # A normal run is about 1 h (download 35-55 min). A source reload during the download restarts
+    # it once. Past 4 h something hangs: fail, so the heartbeat and the alert say so.
+    timeout-minutes: 240
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: astral-sh/setup-uv@v10.4.0  # no major tags since v8
+        with:
+          enable-cache: true
+
+      - name: Install
+        run: uv sync --locked
+
+      # The idempotency gate for the backup schedules: if every file of today is already in the
+      # bucket, an earlier run did the day; stop here (no heartbeat ping, no cache, no B2 download).
+      # The bucket decides, not the cache: a run that failed before `push` leaves the day NOT done.
+      # Fails open: if the check itself breaks, the pipeline runs (running a day twice is safe,
+      # missing a day is not). Manual runs ("Run workflow") always run.
+      - name: Is today already done?
+        id: done
+        if: github.event_name == 'schedule'
+        run: |
+          if uv run python -m secop_ledger.storage done; then
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      # The lake + today's day + the cache archive need several GB; the runner image ships with
+      # toolchains we never use. Deleting them gives about 20 GB more.
+      - name: Free disk space
+        if: steps.done.outputs.skip != 'true'
+        run: |
+          df -h /
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+          df -h /
+
+      # The newest cache entry whose key starts with "lake-" (each run saves a new one).
+      - name: Restore the lake from the cache
+        id: cache
+        if: steps.done.outputs.skip != 'true'
+        uses: actions/cache/restore@v6
+        with:
+          path: |
+            data/raw
+            data/silver
+          key: lake-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: lake-
+
+      # continue-on-error: an incomplete pull must not stop the day; the steps below read its result.
+      - name: Pull what the cache doesn't have from the bucket
+        id: pull
+        if: steps.done.outputs.skip != 'true'
+        continue-on-error: true
+        run: |
+          set +e
+          uv run python -m secop_ledger.storage pull --quick --thin --max-mb 980 2>&1 | tee pull.log
+          code=${PIPESTATUS[0]}
+          echo "code=$code" >> "$GITHUB_OUTPUT"
+          exit $code
+
+      - name: Pipeline (collect, silver, changes, dbt, checks, push, retention)
+        if: steps.pull.outcome == 'success'
+        run: bash scripts/run_pipeline.sh
+
+      # The pipeline script sends its own alerts. A pull failure would be silent until healthchecks'
+      # grace time ends, so say it now, with the last log lines: the last one is the reason (exit 6 =
+      # stopped by the daily budget, continues tomorrow; 3 + 403 = a B2 daily cap is used up).
+      - name: Alert that the pull is incomplete
+        if: steps.pull.outcome == 'failure'
+        run: >-
+          uv run python -m secop_ledger.monitor.notify --step pull
+          --exit-code ${{ steps.pull.outputs.code }} --log pull.log
+
+      # Without the whole lake silver can't run, but today's download needs nothing: collect it and
+      # push it, so the day is never a gap. The next complete run builds its silver.
+      - name: Collect only (the lake is incomplete)
+        if: steps.pull.outcome == 'failure'
+        run: bash scripts/run_pipeline.sh --collect-only
+
+      # Also after a failed step, and after an incomplete pull: every file in the lake is published
+      # whole (staging -> rename; downloads -> .part -> rename), so the cache is always consistent,
+      # and the next run continues from it instead of downloading again.
+      - name: Save the lake to the cache
+        if: always() && steps.pull.outcome != 'skipped'
+        uses: actions/cache/save@v6
+        with:
+          path: |
+            data/raw
+            data/silver
+          key: lake-${{ github.run_id }}-${{ github.run_attempt }}
+
+      - name: Disk and lake size
+        if: always()
+        run: |
+          df -h /
+          du -sh data/raw data/silver 2>/dev/null || true
